@@ -2,7 +2,7 @@ name: Deploy demo site
 
 on:
   push:
-    branches: [ main ]
+    branches: [ port-fable-generator ]
   workflow_dispatch:
 
 permissions:
@@ -22,6 +22,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      # The demos run on the 100%-Fable generator as the Fable.Wgsl /
+      # Fable.Wgsl.Backend source packages (resolved from nuget.org or the
+      # committed local-packages/ fallback), so only the hosted pipeline
+      # still needs a checkout here: ShaderGen compiles the FShade.WGSL
+      # backend from its wgsl branch, found through the FSHADE_ROOT
+      # variable the imported targets file reads.
+      - uses: actions/checkout@v4
+        with:
+          repository: fradav/FShade
+          ref: wgsl-backend
+          path: vendor/FShade
+      - name: Wire the vendored checkout
+        run: echo "FSHADE_ROOT=$GITHUB_WORKSPACE/vendor/FShade" >> "$GITHUB_ENV"
 
       - uses: actions/setup-dotnet@v4
         with:
