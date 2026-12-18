@@ -1,0 +1,11 @@
+bin/
+obj/
+.fake/
+paket-files/
+packages/
+*.nupkg
+nupkg/
+_site/
+.quarto/
+Aardvark.log
+.DS_Store

@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8"/>
+<title>L-system GPU — WebGPU (Fable + FShade)</title>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<style>
+  html, body { margin: 0; height: 100%; background: #0b0e0a; overflow: hidden; }
+  #gpu { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+         width: min(100vw, 100vh); height: min(100vw, 100vh); display: block; }
+  #hud { position: fixed; left: 12px; bottom: 10px; color: #c9d6b8;
+         font: 12px/1.4 ui-monospace, monospace; opacity: .7; }
+</style>
+</head>
+<body>
+<canvas id="gpu"></canvas>
+<div id="hud">L-system expanded, interpreted and animated on the GPU · drag the sliders</div>
+<script type="importmap">
+  { "imports": { "lil-gui": "./vendor/lil-gui.esm.js" } }
+</script>
+<script type="module" src="./ui.js"></script>
+<script type="module" src="./js/LSystemDemo.js?v=wgsl4"></script>
+</body>
+</html>

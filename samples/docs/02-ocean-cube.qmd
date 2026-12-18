@@ -1,0 +1,421 @@
+---
+title: "2. Ocean cube — shaders as F# quotations (FShade)"
+---
+
+Page: [`samples/ocean.html`](samples/ocean.html) · Source: [`samples/OceanCube.fs`](samples/OceanCube.fs) · Shaders: [`tools/ShaderGen`](tools/ShaderGen)
+
+![ocean cube](img/ocean-cube.png)
+
+A glass box filled with water: a wavy surface, a sand seabed crossed by caustics, four glass panes, ten light shafts and a line-drawn cube. Every shader in this demo — including the fullscreen background and the cube wireframe — is written in **F# with FShade** and compiled to WGSL by a build step. Only the waterfall demo keeps raw WGSL strings.
+
+That is the real subject of this demo: how an F# function becomes a GPU shader, and how the compiler hands the reflected interface back to the F# host code.
+
+---
+
+## 1. Why write shaders in F#?
+
+An FShade shader is an ordinary F# function whose body is a **quotation**: a data structure describing the code, which FShade can inspect and translate. Here is the water-surface vertex stage, reduced to its skeleton:
+
+```fsharp
+type SurfaceVertex =
+    { [<Semantic("GridPos")>] p : V2f }
+
+type SurfaceVarying =
+    { [<Position>] clip : V4f
+      [<Semantic("World")>] world : V3f }
+
+let vertexShader (v : SurfaceVertex) =
+    vertex {
+        let t = uniform.time * uniform.waveSpeed
+        let p = v.p
+        let w = V3f(p.X, SURFY + wh p t uniform.waveAmp, p.Y)
+
+        return {
+            clip = uniform.proj * (uniform.view * V4f(w, 1.0f))
+            world = w
+        }
+    }
+```
+
+Four things to notice:
+
+- **`vertex { ... }` is a computation expression.** It builds the quotation of its body. `vertexShader` is never called at runtime with real vertex data.
+- **The record types are the interface.** `[<Position>]` marks the clip-space output (the WGSL `@builtin(position)`). `[<Semantic("World")>]` marks a varying: the fragment stage receives a `SurfaceVarying` whose `world` field is the interpolated world position. `[<Semantic("GridPos")>]` on the input names a vertex attribute.
+- **Uniforms are typed members.** `uniform?Globals?view` reads the field `view` of a uniform buffer called `Globals`. The demo declares them once:
+
+  ```fsharp
+  type UniformScope with
+      member x.view     : M44f    = uniform?Globals?view
+      member x.time     : float32 = uniform?Globals?time
+      member x.lightDir : V3f     = uniform?Globals?lightDir
+  ```
+
+  The type extension is what makes `uniform.time` type-check and what tells the
+  backend the field's type (and therefore its WGSL declaration).
+- **Helpers need `[<ReflectedDefinition>]`.** A function called from shader code must expose its body as a quotation too, or FShade cannot inline it:
+
+  ```fsharp
+  [<ReflectedDefinition>]
+  let vnoise (p : V2f) = ...
+  ```
+
+The **key idea**: the shader's interface *and* its uniform layout are derived from F# types. Nothing is duplicated in a string, so the generated WGSL and the host-side byte offsets cannot drift apart.
+
+Two conventions differ from GLSL and are worth memorising:
+
+| FShade | GLSL equivalent |
+|---|---|
+| `Fun.Lerp w a b` | `mix(a, b, w)` — weight **first** |
+| `Fun.Smoothstep x a b` | `smoothstep(a, b, x)` — value **first** |
+
+---
+
+## 2. The ShaderGen pre-step
+
+FShade runs on .NET; the browser runs Fable output. Quotations cannot be compiled in the browser, so the build compiles them **ahead of time** and embeds the resulting WGSL string in the Fable bundle.
+
+```text
+tools/ShaderGen/*.fs          F# shaders (Surface, Interior, Glass, Shafts, Flower, Background, Lines, Normal, Post)
+        │
+        │  dotnet run --project tools/ShaderGen -- demos
+        ▼
+Effect.compose [vertex; fragment]
+Effect.toModule { ... }
+ModuleCompiler.compileWGSL
+        │
+        ├── _site/samples/js/shaders/*.wgsl    readable output, for inspection
+        └── samples/generated/*Shader.fs       code + reflected interface
+                │
+                │  <Compile Include="generated/..."> in OceanCube.fsproj
+                ▼
+             Fable  →  _site/samples/js/OceanCube.js  →  browser
+```
+
+`Program.fs` composes each pair of stages into an `Effect` and calls one `emit` helper. The module configuration is where the backend is told what the demo expects:
+
+```fsharp
+let module_ =
+    effect
+    |> Effect.toModule {
+        depthRange     = Range1f(-1.0f, 1.0f)   // keep clip z in [-1,1]
+        flipHandedness = false
+        lastStage      = ShaderStage.Fragment
+        outputs        = Map.ofList [ "Colors", (typeof<V4f>, 0) ]
+    }
+```
+
+`depthRange = (-1, 1)` means "do not remap depth": the demo's perspective matrix already produces OpenGL-style `z ∈ [-1, 1]`, and WebGPU accepts it because the scene is far from the near plane. `outputs` names the fragment result and pins it to `@location(0)`.
+
+### What the generated module contains
+
+`emit` writes the WGSL and, next to it, an F# module with the reflected interface. For the surface shader:
+
+```fsharp
+let code = """ ... the whole WGSL module ... """
+let group = 0
+let binding = 0
+let bufferSize = 192
+let vertexEntry = "vs_main"
+let fragmentEntry = "fs_main"
+
+let offsets : Map<string, int> =
+    Map.ofList [
+        "camPos", 0
+        "lightDir", 16
+        "proj", 32
+        "time", 96
+        "view", 112
+        "waveAmp", 176
+        "waveSpeed", 180
+    ]
+```
+
+Two properties of this output drive the host code:
+
+1. **Each shader gets its own, smaller uniform block.** FShade only emits the fields the shader actually reads. The surface shader needs seven fields; the glass shader needs three. Nothing is shared, so a field added to one shader cannot shift the offsets of another.
+2. **Fields are sorted alphabetically, not in source order.** That is why the demo never computes an offset by hand — it always looks it up: `SurfaceShader.offsets.["view"] / 4`.
+
+The matrix convention also differs. FShade treats matrices as row-major and the generated WGSL multiplies **vector × matrix**:
+
+```wgsl
+output.Positions = ((vec4<f32>(w, 1.0) * globals.view) * globals.proj);
+```
+
+The demo builds column-major matrices with its CPU helpers (`proj * (view * p)`), so it transposes on upload with `putT`. Both spellings describe the same transform; mixing them without transposing does not.
+
+### Where the pre-step runs
+
+`Build.fs` wires the dependency explicitly:
+
+```fsharp
+"ShaderGen" ==> "BuildRelease" ==> "Fable" ==> "Demo"
+```
+
+so `./build.sh` always regenerates the shaders before compiling the demos. To regenerate only the shaders:
+
+```sh
+./build.sh -t ShaderGen
+# or
+dotnet run --project tools/ShaderGen -- demo
+```
+
+`tools/ShaderGen/FShade.WGSL.targets` holds the `ProjectReference` to the sibling FShade repository. It lives in an import on purpose: Paket's project scanner does not follow imports, so it will not try to reconcile FShade's own `paket.references` against this repository's lock file.
+
+---
+
+## 3. The scene in numbers
+
+```fsharp
+let boxHalf = 3.0
+let floorY  = -2.2
+let surfY   = 1.30
+let rimY    = surfY + 0.12   // 1.42
+let gridN   = 96
+```
+
+| Buffer | Vertex layout | Count | Notes |
+|---|---|---|---|
+| interior | `pos3 @0`, `nrm3 @12`, `kind @24`, stride 28 | 5 quads | floor + 4 walls, **inward** normals |
+| surface | `GridPos2 @0`, stride 8 | 96×96 cells × 6 | flat grid; height applied in the vertex shader |
+| glass | `pos3 @0`, `nrm3 @12`, `uv2 @24`, stride 32 | 4 panes × 6 | **outward** normals; uv for the rim |
+| shafts | `center3 @0`, `seed @12`, `corner2 @16`, stride 24 | 10 quads × 6 | one billboard per shaft |
+| edges | `pos3 @0`, stride 12 | 12 lines | cube wireframe |
+
+The walls stop at `rimY`, just above the waterline, so the surface always meets a pane and the seam is hidden. `kind` is a float used as a branch: `0` = sand, `1` = stone.
+
+Because generated shader locations are alphabetical, the pipeline's attribute order is *not* the struct order. The demo spells the mapping out at each pipeline:
+
+```fsharp
+// interior: generated locations are alphabetical: Kind, Nrm, Pos
+[ (24., GPUVertexFormat.Float32)      // Kind -> @location(0)
+  (12., GPUVertexFormat.Float32x3)    // Nrm  -> @location(1)
+  (0.,  GPUVertexFormat.Float32x3) ]  // Pos  -> @location(2)
+```
+
+This is a useful habit when reading any FShade-generated pipeline: trust the attribute table, not the field order in the F# record.
+
+---
+
+## 4. Uniforms: one block per shader
+
+Each shader reads only the fields it needs, so the demo uploads five small blocks (the background has no uniforms at all):
+
+| Shader | Size | Fields (offset in bytes) |
+|---|---|---|
+| lines | 128 | proj 0, view 64 |
+| surface | 192 | camPos 0, lightDir 16, proj 32, time 96, view 112, waveAmp 176, waveSpeed 180 |
+| interior | 208 | absorb 0, camPos 16, causticI 28, causticSpd 32, lightDir 48, proj 64, time 128, view 144 |
+| glass | 144 | camPos 0, proj 16, view 80 |
+| shafts | 176 | camPos 0, lightDir 16, proj 32, shaftI 96, time 100, view 112 |
+
+Each frame the demo fills one `float32[]` per shader, using the generated offsets, and writes it to a dedicated buffer. Five buffers mean five bind groups, but also five chances to forget a field — which is why the offsets map exists.
+
+---
+
+## 5. The shaders
+
+All six are generated from F#; the two smallest come first, the rest follow in draw order.
+
+### 5.1 `Background.fs` — the studio background
+
+Source: [`tools/ShaderGen/Background.fs`](tools/ShaderGen/Background.fs) → [`samples/js/shaders/background.wgsl`](samples/js/shaders/background.wgsl)
+
+**Inputs**: none (three vertices generated from `@builtin(vertex_index)`). **Output**: an opaque gradient at `@location(0)`.
+
+**Key idea**: draw a **fullscreen triangle**, not a quad. The positions `(-1,-3), (-1,1), (3,1)` cover the whole clip square with one primitive; the off-screen parts are clipped. The fragment mixes a bottom and a top colour by `uv.y` and adds a soft radial pool of light behind the cube:
+
+```fsharp
+let col = Fun.Lerp(Fun.Smoothstep(v.uv.Y, 0.0f, 1.0f), bot, top)
+let d = (v.uv - V2f(0.5f, 0.54f)) * V2f(1.0f, 1.55f)
+let glow = 1.0f - Fun.Smoothstep(Vec.Length d, 0.0f, 0.60f)
+return V4f(col + V3f(0.070f, 0.140f, 0.175f) * glow, 1.0f)
+```
+
+The pipeline disables depth writes and always passes the depth test, so the background never occludes anything.
+
+### 5.2 `Lines.fs` — the cube wireframe
+
+Source: [`tools/ShaderGen/Lines.fs`](tools/ShaderGen/Lines.fs) → [`samples/js/shaders/lines.wgsl`](samples/js/shaders/lines.wgsl)
+
+**Inputs**: `pos3` per vertex, 24 vertices (12 lines). **Output**: a translucent cyan line colour.
+
+The vertex stage is the same `view`/`proj` transform as everywhere else. The fragment returns `V3f(0.55, 0.86, 1.0) * 0.30` with alpha `0.30`, and the pipeline blends it additively. It is drawn last with `depthCompare = LessEqual` and no depth write, so the edges sit on the glass rim without cutting into it. WebGPU lines are always one pixel wide; the effect comes from the additive blend, not from thickness.
+
+### 5.3 `surface.wgsl` — the water surface
+
+Source: [`tools/ShaderGen/Surface.fs`](tools/ShaderGen/Surface.fs) → [`samples/js/shaders/surface.wgsl`](samples/js/shaders/surface.wgsl)
+
+**Inputs**: `GridPos2` (the flat xz grid). **Varyings**: clip position + world position. **Output**: straight-alpha colour.
+
+**Key idea**: displace in the vertex stage, but derive the normal in the fragment stage from **finite differences of the same height function**. The visible geometry and the shading therefore cannot disagree.
+
+The height is a sum of eight sine waves with incommensurate directions and frequencies (no common wavelength → no visible interference lattice), multiplied by a slow swell and an edge fade:
+
+```fsharp
+let q = p + surfWarp p t * 1.9f          // low-frequency domain warp
+let h = sin (dot q (0.943, 0.333) * 1.6 + t * 1.10) * 0.55
+      + sin (dot q (-0.514, 0.857) * 2.3 + t * 1.45) * 0.30
+      + ...                                 // six more, shrinking amplitudes
+let swell = 0.72 + 0.56 * vnoise (p * 0.55 + (t*0.06, t*0.04))
+h * swell * amp * edgeFade p
+```
+
+`edgeFade` is `smoothstep(0, 0.40, distance-to-wall)`: the amplitude goes to zero at the panes, so the surface meets the glass instead of clipping through it. `surfWarp` bends the crests with value noise so the waves do not read as a sine grid.
+
+The fragment rebuilds the gradient by sampling the height at `p + (e,0)` and `p + (0,e)` with `e = 0.02`:
+
+```fsharp
+let g = wgrad (V2f(v.world.X, v.world.Z)) t uniform.waveAmp
+let n = Vec.normalize (V3f(-g.X, 1.0f, -g.Y))
+```
+
+Shading, in order:
+
+1. **Sky reflection.** Reflect the view ray on `n`, use the reflected ray's elevation for a two-colour gradient, and add a sun disc plus halo: `pow(sd, 400) * 12 + pow(sd, 24) * 0.25`.
+2. **Fresnel.** `f = 0.06 + 0.94 * pow(1 - n·v, 3)`. At grazing angles the surface becomes a mirror; looking straight down it becomes transparent.
+3. **Specular.** Two Blinn-Phong lobes, a tight glint (`pow(nh, 500) * 3`) and a broad sheen (`pow(nh, 60) * 0.25`).
+4. **Body.** `mix(deep, sky, f)` over a dark teal, then the specular added.
+5. **Alpha.** `0.25 + 0.70 * f`, clamped to `0.95`.
+
+The pipeline blends with `SrcAlpha / OneMinusSrcAlpha` and does **not** write depth: the surface tints whatever is behind it (interior, shafts) instead of hiding it.
+
+### 5.4 `interior.wgsl` — seabed, walls, caustics
+
+Source: [`tools/ShaderGen/Interior.fs`](tools/ShaderGen/Interior.fs) → [`samples/js/shaders/interior.wgsl`](samples/js/shaders/interior.wgsl)
+
+**Inputs**: `Pos`, `Nrm`, `Kind`. **Output**: opaque colour.
+
+**Key idea**: a caustic is not painted on the floor — it is evaluated at the point where the **light ray through the fragment** crossed the water surface. That single projection makes caustics line up across the floor and the walls.
+
+```fsharp
+let drop = max (SURFY - v.world.Y) 0.0f
+let lxz  = V2f(lightDir.X, lightDir.Z) / max lightDir.Y 0.25f
+let surf = V2f(v.world.X, v.world.Z) + lxz * drop
+```
+
+Walking from the fragment towards the sun until `y = SURFY` gives `surf`. The caustic pattern is then sampled at `surf`, so two points at different depths that receive light through the same surface point get the same caustic value.
+
+The pattern itself is three warped **ridges**:
+
+```fsharp
+let ridge x = exp (-5.0f * abs (sin x))   // thin bright lines
+...
+a * b * 0.70f + b * c * 0.30f
+```
+
+`exp(-k|sin|)` is the classic cheap caustic: a periodic function that peaks in narrow bright lines instead of smooth lobes. A low-frequency domain warp is applied first; a strong or fast warp shreds the ridges into noise.
+
+The rest of the shader:
+
+- **Back-face discard.** The walls carry inward normals, so `dot(n, viewDir) <= 0` identifies a near wall that would hide the interior; it is discarded.
+- **Sun pool.** `exp(-dot(surf,surf) * 0.16)` brightens the centre of the box.
+- **Sand vs stone.** `kind < 0.5` selects two noise scales and a warm sand palette; otherwise a grey-blue stone palette. A contact shadow darkens the floor near the walls.
+- **Beer-Lambert.** `exp(-absorb * drop)` attenuates the lit colour with depth; the result is mixed towards a blue-green water colour, so red disappears first as you look deeper.
+- **Haze.** A distance term mixes towards the same water colour.
+
+The pipeline writes depth (`Less`), making the interior the only opaque pass in the scene.
+
+### 5.5 `glass.wgsl` — the panes
+
+Source: [`tools/ShaderGen/Glass.fs`](tools/ShaderGen/Glass.fs) → [`samples/js/shaders/glass.wgsl`](samples/js/shaders/glass.wgsl)
+
+**Inputs**: `Pos`, `Nrm`, `Uv`. **Output**: straight-alpha colour.
+
+**Key idea**: the rim is a **thin band in UV space**, not a thick border. With `e = max(|2u-1|, |2v-1|)` the band is the last 1.2 % of the pane:
+
+```fsharp
+let rim = Fun.Smoothstep(e, 0.988f, 1.0f)
+```
+
+The comment in the source records why: an 8 % band on a 6-unit pane would be a 25 cm white slab. The rest is a Fresnel sheen:
+
+```fsharp
+let fres = Fun.Pow(1.0f - ndv, 4.0f)
+let col = vec3(0.55, 0.75, 0.90) * (0.06 + 0.50 * fres)
+        + vec3(0.82, 0.94, 1.00) * rim * 1.2
+let a   = 0.015 + 0.16 * fres + rim * 0.45
+```
+
+Outward normals mean `dot(n, viewDir) <= 0` discards the panes behind the camera, so only the near panes are blended. No depth write.
+
+### 5.6 `shafts.wgsl` — light beams
+
+Source: [`tools/ShaderGen/Shafts.fs`](tools/ShaderGen/Shafts.fs) → [`samples/js/shaders/shafts.wgsl`](samples/js/shaders/shafts.wgsl)
+
+**Inputs**: per-vertex `Center`, `Seed`, `Corner` (a unit quad). **Output**: premultiplied colour, additive.
+
+**Key idea**: the quad's long axis is a **fixed downward direction tilted by the sun's azimuth**, not the camera's up vector. Each billboard is built around a line that follows the sun:
+
+```fsharp
+let axis  = Vec.normalize (V3f(l.X, -1.0f, l.Z))   // downwards along the light
+let toCam = Vec.normalize (uniform.camPos - v.c)
+let right = Vec.normalize (Vec.cross axis toCam)
+let w = 0.16f + Fun.Frac(v.seed * 7.3f) * 0.26f    // per-shaft width
+let pos = v.c + right * (v.corner.X * w) + axis * (v.corner.Y * 3.5f * 0.5f)
+```
+
+`right = axis × toCam` is perpendicular to both the beam and the view ray, so the quad always faces the camera while staying aligned with the beam direction. The fragment fades across the beam (`(1 - |x|)²`), fades towards the floor (`smoothstep(-1, 1, y)`), and adds a slow streak:
+
+```fsharp
+let a = shaftI * 0.24 * a0 * (0.30 + 0.70 * top) * streak
+return V4f(vec3(0.62, 0.86, 0.98) * a, a)
+```
+
+Premultiplied output + `One + One` blending means overlapping beams accumulate light instead of occluding each other. Depth test on, depth write off.
+
+---
+
+## 6. Draw order and transparency
+
+```text
+background   fullscreen triangle   no depth write, Always
+interior     triangles             depth write,  Less      ← the only opaque pass
+shafts       billboards            no write,     Less      ← additive
+surface      grid                  no write,     Less      ← alpha blend
+glass        panes                 no write,     Less      ← alpha blend
+edges        lines                 no write,     LessEqual ← additive
+```
+
+The order is a **fixed painter's order**, not a sort:
+
+1. The interior fills the depth buffer first, so every later fragment is tested against the real seabed and walls.
+2. Shafts are drawn before the surface: the water then blends *over* the beams, which is what makes them look submerged.
+3. The glass comes after the surface because the panes are nearest to the camera; blending them last avoids the surface tinting them.
+4. The wireframe is last and uses `LessEqual` so it can lie exactly on the rim.
+
+There is one render pass, so the depth buffer is discarded at the end (`depthStoreOp = Discard`). Culling is left at WebGPU's default (`none`); the shaders implement two-sidedness explicitly with `discard`, which also lets the interior and glass pick the near side from their normals.
+
+---
+
+## 7. The frame and the camera
+
+Each frame the demo:
+
+1. advances `simTime` (paused or scaled by the `speed` slider);
+2. rebuilds `lightDir` from the sun azimuth/elevation sliders;
+3. computes the orbit camera (`view`, `proj`);
+4. writes one uniform buffer per shader and submits one command encoder.
+
+The camera is an orbit controller: drag to rotate, right-drag (or shift-drag) to pan, wheel to zoom, arrow keys to nudge, `+`/`-` to zoom, space to pause. Auto-orbit resumes two seconds after the last interaction.
+
+| Panel | What it changes |
+|---|---|
+| water / wave height | `waveAmp` |
+| water / wave speed | `waveSpeed` |
+| water / absorption | `absorb` |
+| caustics / intensity, speed | `causticI`, `causticSpd` |
+| light / shafts | `shaftI` |
+| light / sun azimuth, elevation | `lightDir` |
+| camera / distance, pitch, look at Y, fov | orbit camera |
+
+---
+
+## 8. Things to try
+
+1. Set **wave height** to 0. The surface becomes a flat mirror: the Fresnel term still reflects the sky, and the caustics keep moving underneath.
+2. Push **absorption** to 0.9, then to 0.02. At 0.9 the seabed turns blue-green within a metre; at 0.02 the whole column looks like air.
+3. Set **caustics / intensity** to 0, then **speed** to 0. The first removes the pattern; the second freezes it and makes the light projection obvious.
+4. Lower **sun elevation** to 10°. The shafts tilt, and the caustic projection stretches because `lightDir.y` becomes small (the shader clamps the divisor at 0.25 to keep it stable).
+5. Edit `Surface.fs`: change the number of sine terms or their frequencies, run `./build.sh -t ShaderGen`, reload the page. The generated offsets stay valid as long as the uniform fields do not change.
+6. Add a new uniform: declare it in `UniformScope`, use it in a shader, rerun ShaderGen, and read its offset from the generated `offsets` map. That is the whole workflow.
+7. Set **light / shafts** to 0 and look at the interior alone: the caustics are doing most of the "underwater" impression.

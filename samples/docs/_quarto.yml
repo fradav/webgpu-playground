@@ -1,0 +1,62 @@
+project:
+  type: website
+  # The whole site is assembled in _site/: the docs at the root, the demos
+  # under samples/. This is also what `quarto preview samples/docs` serves.
+  output-dir: ../../_site
+
+website:
+  title: "The demos, explained"
+  page-footer:
+    left: "Fable + WebGPU + FShade — demo documentation"
+  navbar:
+    left:
+      - text: "Overview"
+        href: index.qmd
+      - text: "Chapters"
+        menu:
+          - text: "1 · Waterfall"
+            href: 01-waterfall.qmd
+          - text: "2 · Ocean cube"
+            href: 02-ocean-cube.qmd
+          - text: "3 · Flower"
+            href: 03-flower.qmd
+          - text: "4 · L-system"
+            href: 04-lsystem.qmd
+          - text: "5 · Ray tracer"
+            href: 05-raytrace.qmd
+          - text: "6 · Starry night"
+            href: 06-starry.qmd
+          - text: "7 · Poststack"
+            href: 07-poststack.qmd
+    right:
+      - text: "Demos"
+        menu:
+          - text: "Waterfall"
+            href: samples/index.html
+          - text: "Ocean cube"
+            href: samples/ocean.html
+          - text: "Flower"
+            href: samples/flower.html
+          - text: "L-system"
+            href: samples/lsystem.html
+          - text: "Ray tracer"
+            href: samples/raytrace.html
+          - text: "Starry night"
+            href: samples/starry.html
+          - text: "Poststack"
+            href: samples/poststack.html
+
+format:
+  html:
+    theme:
+      light: cosmo
+      dark: [darkly, theme-dark.scss]
+    toc: true
+    toc-depth: 3
+    code-copy: true
+    code-overflow: wrap
+    fig-align: center
+    highlight-style: github
+
+execute:
+  enabled: false

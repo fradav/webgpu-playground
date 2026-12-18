@@ -1,0 +1,360 @@
+---
+title: "3. Flower — procedural geometry, cross-hatch, Sobel outline"
+---
+
+Page: [`samples/flower.html`](samples/flower.html) · Source: [`samples/FlowerDemo.fs`](samples/FlowerDemo.fs) · Material: [`tools/ShaderGen/Flower.fs`](tools/ShaderGen/Flower.fs)
+
+![flower](img/flower.png)
+
+*« Des Fleurs pour Schrödinger »* is a WebGPU port of the three.js project [`flower-scale-relativity`](https://github.com/fradav/flower-scale-relativity). A parametric tulip is drawn as a pencil cross-hatch, with ink outlines at the silhouettes and creases.
+
+The demo builds directly on the ocean cube: the material is again an FShade shader compiled by `tools/ShaderGen`. What is new here is everything around the material — **CPU-baked procedural geometry**, a **texture**, **offscreen render targets**, and a **fullscreen post-process**. It is the first demo with more than one render pass.
+
+---
+
+## 1. What the three.js original does
+
+Three ingredients are worth knowing before reading the port:
+
+1. **Geometry.** For each of the four flower parts, the original creates a `BoxGeometry(1, 1, 1.01, 100, 1, 100)` and rewrites every vertex with a parametric function `f(r, rho, vertex)`. The box's top and bottom faces both become the *same* flower surface, so each part ends up with two coincident sheets. The top face is then pushed outward along its normal by `thickness = 0.0005`; the bottom face stays in place. That pair becomes the front and the back sheet.
+2. **Material.** A `MeshStandardMaterial` is patched through `onBeforeCompile` with `crossHatch.frag.glsl`. The hatch is evaluated in **view space**.
+3. **Outline.** `PencilLinesPass` renders the scene's view-space normals into a target, runs a Sobel filter over them, and composites the edges over the hatch image.
+
+The port keeps those three ideas but implements them directly:
+
+- the two sheets are baked into one vertex buffer at rebuild time;
+- the hatch material is written in F# with FShade (`Flower.fs`);
+- the normal and Sobel passes are generated the same way (`Normal.fs`, `Post.fs`).
+
+---
+
+## 2. Procedural geometry
+
+Each part is a function `P(r, rho) -> (x, y, z)` sampled on a 100 × 100 grid. `r ∈ [0,1]` runs along the part, `rho ∈ [0,1]` around it.
+
+### Petals
+
+```fsharp
+let petTheta = 40.0 * pi / 180.0
+addPart (fun r rho ->
+    let phi  = rho * 2.0 * pi - 2.0
+    let rad  = petA * r * (1.0 - petC * sin (petK * phi))
+    let tilt = petTheta - petD * r * r
+    (rad * sin tilt * cos (phi + pi / petK),
+     rad * cos tilt + petB * r * r,
+     rad * sin tilt * sin (phi + pi / petK)))
+```
+
+`rad` is the petal outline: `sin(petK * phi)` carves `petK` lobes into the radius. `tilt` bends the petal downwards as `r` grows (`petD * r²`), and `petB * r²` lifts the centre. The `+ π/petK` rotates the lobes so a petal points towards the camera at the default view.
+
+### The other three
+
+| Part | Shape | Notes |
+|---|---|---|
+| **Sépales** | same lobe formula at 73° | `sepA/B/C/K`, flatter than the petals |
+| **Étamines** | `radEt = etA * (etB + 1 - r) * r * sin(π/64)` | scaled `(2, 1.2, 2)`, translated `-0.2` in Y |
+| **Tige** | `tigeA * (tigeB + r) * sin(63π/64)` around a near-vertical axis | translated `+0.05` in Y |
+
+The stamens and stem are nearly vertical cones: their `theta` angle is close to 0 or π, which is why they read as thin filaments and a stalk.
+
+### Normals by central differences
+
+For every grid vertex the builder computes the two tangents with central differences and takes their cross product:
+
+```fsharp
+// dP/dr and dP/drho by central differences
+let drx = posX.[ip*m + j] - posX.[ic*m + j]   // ...
+let rhx = posX.[i*m + jp] - posX.[i*m + jc]   // ...
+
+// outward normal = cross(dP/drho, dP/dr)
+let nx = rhy * drz - rhz * dry
+let ny = rhz * drx - rhx * drz
+let nz = rhx * dry - rhy * drx
+```
+
+Central differences are used instead of the analytic derivatives because the parametric functions are arbitrary F# lambdas; the numerical normal is accurate enough and works for all four parts with one code path.
+
+### The two-sheet trick
+
+A parametric surface has no thickness, but the hatch material needs a normal on **both** sides. The builder emits two copies of every vertex:
+
+```fsharp
+// front sheet: offset outward, outward normal
+vertexData.[of_ + 0] <- x + nx * thickness   // thickness = 0.0012
+...
+// back sheet: in place, inward normal
+vertexData.[ob + 0] <- x
+vertexData.[ob + 3] <- -nx
+```
+
+and builds the back-sheet triangles with reversed winding. The offset is `0.0012` (the original used `0.0005`; it is bumped slightly so the depth test reliably picks the front sheet). Culling is disabled, so both sheets are drawn; the depth buffer decides which one is visible.
+
+The index buffer is built **once**: the topology never changes, only the positions and normals do. On every slider change `rebuild ()` rewrites the vertex buffer and leaves the indices alone.
+
+Sizes: 4 parts × 2 sheets × 101² vertices ≈ 81,600 vertices (≈ 2 MB of positions and normals), plus ≈ 1.9 MB of `uint32` indices.
+
+---
+
+## 3. The hatch material
+
+Source: [`tools/ShaderGen/Flower.fs`](tools/ShaderGen/Flower.fs) → [`samples/js/shaders/flower.wgsl`](samples/js/shaders/flower.wgsl)
+
+**Inputs**: `Pos`, `Nrm` per vertex. Because generated locations are alphabetical, the pipeline maps `Nrm` to `@location(0)` (offset 12) and `Pos` to `@location(1)` (offset 0), stride 24.
+
+**Uniforms** (`Globals`, 224 bytes) and bindings:
+
+| Offset | Field | Meaning |
+|---|---|---|
+| 0 | `dirI` | directional light intensity (12) |
+| 4 | `exposure` | hatch calibration (default 0.8) |
+| 16 | `groundColor` | hemisphere lower colour (linear) |
+| 28 | `hemiI` | hemisphere intensity (16) |
+| 32 | `lightDir` | world-space light direction |
+| 48 | `noiseSize` | `(256, 256)` |
+| 64 | `proj` | view → clip |
+| 128 | `resolution` | `(1, 1)` — a calibration constant, see below |
+| 136 | `scale` | hatch scale (default 14) |
+| 144 | `skyColor` | hemisphere upper colour (linear) |
+| 160 | `view` | world → view |
+
+Bindings: `globals` `@0`, `noiseTexture` `@1`, `noiseSampler` `@2`, all in group 0.
+
+### Vertex stage: go to view space
+
+```fsharp
+let vp = uniform.view * V4f(v.p, 1.0f)
+let vn = uniform.view * V4f(v.n, 0.0f)
+return { clip = uniform.proj * vp; vpos = vp.XYZ; nrm = vn.XYZ }
+```
+
+Both the position and the normal are transformed into view space and passed to the fragment stage. This is not an optimisation: the hatch is defined **in view space**, exactly like the original.
+
+**Key idea**: the pattern is anchored to the camera, not to the surface. Orbit the flower and the hatching is redrawn from the new viewpoint instead of sliding over the petals. That is what gives the image its "animated pencil drawing" character.
+
+### Fragment stage: light, then hatch
+
+The lighting is the hemisphere + directional diffuse term of three.js's `MeshStandardMaterial`, reproduced with its constants:
+
+```fsharp
+let ndl  = max 0.0f (Vec.dot n lV)
+let w    = 0.5f * Vec.dot n upV + 0.5f
+let hemi = Fun.Lerp(w, uniform.groundColor, uniform.skyColor) * uniform.hemiI
+let dir  = V3f(ndl * uniform.dirI)
+let albedo = 0.2158f                       // linear luminance of 0x808080
+let lit  = (hemi + dir) * (albedo / 3.14159265f) * uniform.exposure
+let luma = Vec.dot lit (V3f(0.299f, 0.587f, 0.114f))
+let lum  = 3.0f * luma
+```
+
+`lum` is the only thing the hatch cares about: bright, lit areas stay white; shadowed areas fill with lines. The light and the up vector are rotated into view space first, so the shading follows the camera like the hatch does.
+
+### `texcube`: three projections, weighted by the normal
+
+There are no UVs. Instead the surface is hatched three times, projected on the YZ, ZX and XY planes, and the results are blended by the **squared normal components**:
+
+```fsharp
+let v = V3f(
+    texh (V2f(p.Y, p.Z)) lum,          // YZ plane
+    texh rz lum,                       // ZX plane, rotated by a
+    texh rxy lum)                      // XY plane, rotated by a
+Vec.dot v (V3f(n.X * n.X, n.Y * n.Y, n.Z * n.Z))
+```
+
+A face pointing along X is mostly hatched by the YZ projection, a face pointing along Y by ZX, and so on. The squared weights make the transition smooth. The rotation `a = 2π/16` keeps the strokes off the coordinate axes.
+
+### `texh`: one hatch layer
+
+```fsharp
+let sc = uniform.resolution.X / 300.0f
+let sq = sqrt sc
+let r  = getRand (p * 1.2f / sq)
+       - getRand (p * 1.2f / sq + V2f(1.0f, -1.0f) * 1.5f)
+```
+
+- `sc` is a global density factor. The demo fills `resolution` with `(1, 1)`, so `sc` is a constant `1/300`: hatch density is independent of the window size. Write the canvas size there instead and the strokes would scale with the viewport.
+- `r` is a signed noise field (difference of two samples). Its absolute value weakens strokes later (`-0.3 * abs r.Z`), so the ink is uneven.
+
+The loop count is **precomputed from the luminance**:
+
+```fsharp
+let t = (1.0f - lum) * 5.0f
+let nIter = if t < 2.0f then 3 elif t < 3.0f then 4 else 5
+```
+
+The original breaks out of the loop when `i > (1 - lum) * 5 && i >= 2`. Since `lum` is loop-invariant, the number of executed iterations is fixed; computing it up front removes a data-dependent branch without changing the result.
+
+Each iteration rotates and stretches the sample domain into a line:
+
+```fsharp
+let ang = -0.5f - 0.08f * fi * fi          // successive stroke angles
+let c0  = V2f(cos ang, cos (ang - 1.6f))   // rotated basis
+let c1  = V2f(-c0.Y, c0.X)
+let uvh = mp * V2f(0.05f, 1.0f) * 1.3f     // squash one axis -> lines
+let rh  = getRand (uvh + V2f(sin uvh.Y, 0.0f))  // + sine shear
+let term = 1.0f - Fun.Smoothstep(rh.X + lum, 0.5f, 1.5f) - 0.3f * abs r.Z
+```
+
+`uvh` multiplies one axis by `0.05`, so isotropic noise becomes long thin streaks; the sine shear bends them. The threshold `rh.X + lum` is the heart of the luminance response: as `lum` rises, `smoothstep(..., 0.5, 1.5)` is more often 1, the term drops to 0, and the stroke disappears. Bright areas stay white automatically.
+
+The iterations are combined as an average and a maximum:
+
+```fsharp
+1.0f - clamp 0.0f 1.0f (Fun.Lerp(0.5f, hatch / s, hatch2))
+```
+
+so overlapping strokes darken but never saturate to solid black.
+
+### `getRand`: explicit LOD is not optional
+
+```fsharp
+let getRand (pos : V2f) =
+    let tres = uniform.noiseSize
+    noise.SampleLevel(uvSmooth (pos / tres) tres, 0.0f)
+```
+
+`SampleLevel` compiles to WGSL `textureSampleLevel`, not `textureSample`. Two reasons:
+
+1. The loop bound depends on per-fragment luminance, so control flow is **non-uniform**. `textureSample` computes derivatives implicitly, which WGSL forbids in non-uniform control flow; `textureSampleLevel(..., 0)` is always legal.
+2. It matches the original's `textureLod(..., 0)` and makes the noise texture's mip chain irrelevant — level 0 is always sampled.
+
+`uvSmooth` is a small sine warp of the texture coordinates, so the strokes are not perfectly straight:
+
+```fsharp
+let s = V2f(sin (uv.X * res.X * pi2), sin (uv.Y * res.Y * pi2))
+uv + 0.6f * s / pi2 / res
+```
+
+The output is grayscale: `vec4(line, line, line, 1)`.
+
+---
+
+## 4. The noise texture (and the Safari detour)
+
+`assets/noise1.png` is a 256 × 256 grayscale image, uploaded as `Rgba8Unorm`, sampled with `Repeat` addressing and linear filtering. There are no mipmaps, which is fine because `getRand` always reads level 0.
+
+The upload does **not** use `copyExternalImageToTexture`. In Safari that call fails with
+
+```text
+mip level(2147483647) greater than or equal to mipLevelCount(1)
+```
+
+because an optional-field conversion in the Fable binding ends up sending `-1` as the mip level. The demo sidesteps the bug by drawing the image into a 2D canvas, reading the pixels back with `getImageData`, and calling `writeTexture` with an explicit `bytesPerRow = 1024`:
+
+```fsharp
+let rgba = imageToRgba noiseImg
+copyLayout.bytesPerRow <- Some 1024.
+copyLayout.rowsPerImage <- Some 256.
+device.queue.writeTexture(copyDst, U3.Case3 rgba, copyLayout, U2.Case1 [| 256.; 256.; 1. |])
+```
+
+This path is portable and keeps the texture's alpha channel intact.
+
+---
+
+## 5. Three passes
+
+```text
+Pass 1  flower.wgsl  →  colorTex  (canvas format)  + depth
+Pass 2  normal.wgsl  →  normalTex (rgba8unorm)     + depth
+Pass 3  post.wgsl    →  canvas: Sobel(normalTex) over colorTex
+```
+
+Both offscreen targets and the depth texture are recreated by `rebuildTargets ()` on resize; the post-process bind group is rebuilt with them.
+
+### Pass 1 — the hatch
+
+The material pipeline: triangle list, cull none, depth write on (`Less`), canvas format. One draw call, indexed.
+
+### Pass 2 — view-space normals
+
+Source: [`tools/ShaderGen/Normal.fs`](tools/ShaderGen/Normal.fs) → [`samples/js/shaders/normal.wgsl`](samples/js/shaders/normal.wgsl)
+
+The vertex stage transforms both `Pos` and `Nrm` into view space and the fragment remaps the normal:
+
+```fsharp
+let n = Vec.normalize v.nrm
+return V4f(n * 0.5f + V3f(0.5f), 1.0f)
+```
+
+The pipeline reuses the flower's vertex buffer and attribute layout, but its own vertex entry (`NormalShader.vertexEntry`) and uniform block (view/proj only). The vertex output carries `@location(0) Nrm` plus the builtin clip position; the fragment input declares only `Nrm`, so that is all it consumes.
+
+The remap `n * 0.5 + 0.5` stores a signed normal in an unsigned texture — the same convention as three.js `MeshNormalMaterial`. It is not decoded back; the Sobel pass only needs *differences* between neighbouring normals, and the affine remap preserves them.
+
+### Pass 3 — Sobel outline
+
+Source: [`tools/ShaderGen/Post.fs`](tools/ShaderGen/Post.fs) → [`samples/js/shaders/post.wgsl`](samples/js/shaders/post.wgsl)
+
+The shader draws a fullscreen triangle and samples both targets. The UV is flipped in Y (`0.5 - p.y * 0.5`) because the render target's first row is the top of the screen.
+
+The Sobel operator runs on the **luminance of the normal buffer**:
+
+```fsharp
+let gx = (s20 + 2.0f * s21 + s22) - (s00 + 2.0f * s01 + s02)
+let gy = (s02 + 2.0f * s12 + s22) - (s00 + 2.0f * s10 + s20)
+let g = gx * gx + gy * gy
+let edge = Fun.Smoothstep(g, 0.0f, 0.03f) * uniform.outline
+return V4f(Fun.Lerp(edge, baseCol, lineColor), 1.0f)
+```
+
+- Normals change abruptly at silhouettes and at creases between petals, so the gradient finds both. A depth buffer would find silhouettes but not creases.
+- `0.03` is a soft threshold; `outline` is the GUI slider.
+- The ink colour `(0.32, 0.12, 0.2)` is the dark reddish-brown of the original.
+
+The post shader has its own 16-byte uniform (`outline` + `texelSize`, where the texel size is recomputed on resize) and two clamp-to-edge samplers (the same `GPUSampler` object bound twice, once per texture declaration).
+
+---
+
+## 6. Lighting constants, and why they look right
+
+The material reproduces three.js's `MeshStandardMaterial` with the values of the original scene:
+
+| Quantity | Value |
+|---|---|
+| light direction | `normalize(-10, 10, -5)` (world) |
+| sky colour | sRGB `(122, 49, 20)` → linear |
+| ground colour | sRGB `(72, 195, 255)` → linear |
+| hemisphere intensity | 16 |
+| directional intensity | 12 |
+| albedo | `0x808080` → linear luminance `0.2158` |
+| diffuse factor | `albedo / π` |
+| exposure | 0.8 |
+
+The `π` division and the large intensities are not arbitrary: three.js's physical lighting divides by π, and the original scene compensates with intensities in the tens. The exposure slider then calibrates the *luminance that drives the hatch*. It does not change the output brightness — the output is the grayscale hatch value — it changes how much ink the lighting produces. At 0.8 the render matches the original's light pencil look (mean pixel ≈ 247 on a white page).
+
+---
+
+## 7. Morphogenesis and the panel
+
+The flower is editable while it runs. Every slider in the four shape folders is wired to `rebuild ()`, which rewrites the vertex buffer; the index buffer and pipelines are untouched.
+
+| Folder | Parameters | Effect |
+|---|---|---|
+| **Tige** | `tigeA`, `tigeB` | stalk radius and flare |
+| **Étamines** | `etA`, `etB` | filament radius and length |
+| **Pétales** | `petA`, `petB`, `petC`, `petD`, `petK` | petal size, lift, lobe depth, curl, lobe count |
+| **Sépales** | `sepA`, `sepB`, `sepC`, `sepK` | sepal equivalents |
+| **Material** | `scale`, `exposure`, `outline` | hatch density, ink amount, outline strength |
+| **Camera** | `radius`, `pitch`, `height`, `fov`, `orbit` | orbit camera |
+
+Defaults: `petD = -0.3`, `petK = 5`, `scale = 14`, `exposure = 0.8`, `outline = 1`, `radius = 2.96`, `pitch = 28.9`, `fov = 75`.
+
+The camera is the same orbit controller as the ocean demo. Auto-orbit resumes two seconds after the last interaction.
+
+For scripting, the page exposes two globals:
+
+```js
+window.flowerParams.petK = 7;   // change a parameter
+window.flowerRebuild();         // rewrite the vertex buffer
+```
+
+---
+
+## 8. Things to try
+
+1. **Hatch scale** 2 vs 20. At 2 the strokes are huge and the flower reads as patches; at 20 it becomes a fine grey texture.
+2. **Exposure** 0.4 vs 1.6. Lower exposure → more ink everywhere; higher → only the shadowed petals keep strokes. This is the luminance threshold at work, not a brightness control.
+3. **Outline** 0 vs 2. At 0 the silhouette disappears into the hatch; at 2 the ink dominates and the drawing looks like a woodcut.
+4. **Pétales / d** from -0.3 to 1.0: the petals curl down. **k** from 3 to 9: the lobe count changes, and with it the whole silhouette.
+5. Orbit the flower slowly and watch the hatch: the strokes are anchored to the view, so the drawing is continuously re-rendered rather than glued to the surface.
+6. Replace `assets/noise1.png` with another grayscale texture (keep it 256 × 256 or update `noiseSize`). The stroke character changes completely — the hatch is nothing but thresholded noise.
+7. Resize the window. The offscreen targets are rebuilt, but the hatch density stays the same because `resolution` is a constant `(1, 1)`; put the canvas size there and the strokes would scale with the viewport.

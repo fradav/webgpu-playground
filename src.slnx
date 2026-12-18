@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/samples/">
+    <Project Path="samples/OceanCube.fsproj" />
+    <Project Path="samples/WaterDemo.fsproj" />
+    <Project Path="samples/FlowerDemo.fsproj" />
+    <Project Path="samples/LSystemDemo.fsproj" />
+    <Project Path="samples/RaytraceDemo.fsproj" />
+    <Project Path="samples/StarryDemo.fsproj" />
+    <Project Path="samples/PoststackDemo.fsproj" />
+  </Folder>
+</Solution>

@@ -1,0 +1,9 @@
+/*-- scss:rules --*/
+// In darkly, links are green (#00bc8c) and `a > code { color: inherit }`
+// paints link-wrapped inline code with that same dim green on the grey code
+// background. Force every inline code span to a light mint that reads well on
+// both the page and the code background; code blocks are left to the
+// highlight.js colours.
+.quarto-dark :not(pre) > code {
+  color: #9ce8c9;
+}

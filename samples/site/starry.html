@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<title>Starry night — fractal sky (Fable + FShade + WebGPU)</title>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<style>
+  html, body { margin: 0; height: 100%; background: #05070f; overflow: hidden; }
+  #gpu { width: 100vw; height: 100vh; display: block; cursor: grab; }
+  #hud { position: fixed; left: 12px; bottom: 10px; color: #cfd8ea;
+         font: 12px/1.4 ui-monospace, monospace; opacity: .85; }
+  #meter { margin-top: 5px; width: 190px; height: 5px; border-radius: 3px;
+           background: rgba(255,255,255,.10); overflow: hidden; }
+  #meter-fill { height: 100%; width: 50%;
+                background: linear-gradient(90deg,#2b6cb0,#63b4ed); }
+</style>
+</head>
+<body>
+<canvas id="gpu"></canvas>
+<div id="hud">
+  <span id="hud-text">fractal sky · drag: look · wheel: zoom · space: pause · R: reset</span>
+  <div id="meter"><div id="meter-fill"></div></div>
+</div>
+<script type="importmap">
+  { "imports": { "lil-gui": "./vendor/lil-gui.esm.js" } }
+</script>
+<script type="module" src="./ui.js"></script>
+<script type="module" src="./js/StarryDemo.js?v=starry14"></script>
+</body>
+</html>

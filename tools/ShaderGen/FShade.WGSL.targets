@@ -1,0 +1,23 @@
+<Project>
+  <!--
+    ShaderGen's dependency on the local FShade repository.
+
+    This lives in an imported .targets file (not directly in ShaderGen.fsproj)
+    so Paket's project scanner does not follow the ProjectReference into the
+    sibling FShade repository and try to reconcile FShade's own
+    paket.references against this repo's paket.lock. MSBuild still evaluates
+    the import, so the reference is used for normal builds.
+
+    FShadeRoot resolution order: an explicit FShadeRoot property or FSHADE_ROOT
+    environment variable, a sibling checkout (the original webgpu layout), then
+    the ~/Dev/dotnet/FSharp checkout used on this machine.
+  -->
+  <PropertyGroup>
+    <FShadeRoot Condition="'$(FShadeRoot)' == '' and '$(FSHADE_ROOT)' != ''">$(FSHADE_ROOT)</FShadeRoot>
+    <FShadeRoot Condition="'$(FShadeRoot)' == '' and Exists('$(MSBuildThisFileDirectory)../../../FShade')">$(MSBuildThisFileDirectory)../../../FShade</FShadeRoot>
+    <FShadeRoot Condition="'$(FShadeRoot)' == '' and Exists('$(MSBuildThisFileDirectory)../../../../dotnet/FSharp/FShade')">$(MSBuildThisFileDirectory)../../../../dotnet/FSharp/FShade</FShadeRoot>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(FShadeRoot)' != ''">
+    <ProjectReference Include="$(FShadeRoot)/src/Libs/FShade.WGSL/FShade.WGSL.fsproj" />
+  </ItemGroup>
+</Project>

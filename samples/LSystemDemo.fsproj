@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="generated/LSystemBuildShader.fs" />
+    <Compile Include="generated/LSystemAnimateShader.fs" />
+    <Compile Include="generated/LSystemShader.fs" />
+    <Compile Include="LSystemDemo.fs" />
+  </ItemGroup>
+  <Import Project="..\.paket\Paket.Restore.targets" />
+</Project>
