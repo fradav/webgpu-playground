@@ -154,9 +154,16 @@ let init () = task {
             d.code <- code
             device.createShaderModule d
 
-        let buildModule = mkModule "lsystem-build" LSystemBuildShader.code
-        let animateModule = mkModule "lsystem-animate" LSystemAnimateShader.code
-        let renderModule = mkModule "lsystem-render" LSystemShader.code
+        // port-fable-generator: the three modules are assembled at runtime by
+        // the 100%-Fable generator (sibling webgpu repo: spike/LSystemShaders.fs
+        // through Wgsl.Backend); the generated files still provide the binding
+        // and uniform-offset metadata the buffers and bind groups below use.
+        let assemble (build : unit -> Wgsl.CModule) =
+            (Wgsl.Backend.Assemble.assemble Wgsl.Backend.Config.defaultConfig
+                (build ())).code
+        let buildModule = mkModule "lsystem-build" (assemble LSystemShaders.buildLSystemBuild)
+        let animateModule = mkModule "lsystem-animate" (assemble LSystemShaders.buildLSystemAnimate)
+        let renderModule = mkModule "lsystem-render" (assemble LSystemShaders.buildLSystem)
 
         // -- storage buffers -------------------------------------------------
         let storage = GPUBufferUsage.Storage ||| GPUBufferUsage.CopyDst ||| GPUBufferUsage.CopySrc
