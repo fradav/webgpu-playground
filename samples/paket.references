@@ -3,3 +3,5 @@ group Main
   nuget Fable.Browser.Dom
   nuget Fable.Browser.Event
   nuget Fable.Browser.WebGPU
+  nuget Fable.Wgsl
+  nuget Fable.Wgsl.Backend

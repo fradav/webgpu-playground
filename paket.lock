@@ -29,6 +29,10 @@ NUGET
       Fable.Browser.Dom (2.20) - restriction: >= netstandard2.0
       Fable.Browser.Event (1.7) - restriction: >= netstandard2.0
       Fable.Core (3.2.8) - restriction: >= netstandard2.0
+    Fable.Wgsl (0.1.0)
+      Fable.Core (3.2.8) - restriction: >= netstandard2.0
+    Fable.Wgsl.Backend (0.1.0)
+      Fable.Wgsl (>= 0.1) - restriction: >= netstandard2.0
 
 GROUP Build
 NUGET

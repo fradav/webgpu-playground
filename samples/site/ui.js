@@ -10,7 +10,6 @@ const demos = [
   { file: "lsystem.html", label: "L-system" },
   { file: "raytrace.html", label: "Ray tracer" },
   { file: "starry.html", label: "Starry night" },
-  { file: "poststack.html", label: "Poststack" },
 ];
 
 const lastSegment = location.pathname.split("/").filter(Boolean).pop() || "";

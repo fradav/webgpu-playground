@@ -155,7 +155,7 @@ let init () = task {
             device.createShaderModule d
 
         // port-fable-generator: the three modules are assembled at runtime by
-        // the 100%-Fable generator (sibling webgpu repo: spike/LSystemShaders.fs
+        // the 100%-Fable generator (samples/shaders/LSystemShaders.fs
         // through Wgsl.Backend); the generated files still provide the binding
         // and uniform-offset metadata the buffers and bind groups below use.
         let assemble (build : unit -> Wgsl.CModule) =

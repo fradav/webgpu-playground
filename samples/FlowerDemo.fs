@@ -178,7 +178,7 @@ let init () = task {
 
         // -- shader modules ---------------------------------------------------
         // port-fable-generator: the three modules are assembled at runtime by
-        // the 100%-Fable generator (sibling webgpu repo: spike/FlowerShaders.fs
+        // the 100%-Fable generator (samples/shaders/FlowerShaders.fs
         // through Wgsl.Backend); the generated files still provide the binding
         // and uniform-offset metadata the buffers and bind groups below use.
         let mkModule (label : string) (code : string) =

@@ -9,5 +9,5 @@
     <Compile Include="generated/RaytracePresentHdrShader.fs" />
     <Compile Include="PoststackDemo.fs" />
   </ItemGroup>
-  <Import Project="..\.paket\Paket.Restore.targets" />
+  <Import Project="..\..\.paket\Paket.Restore.targets" />
 </Project>

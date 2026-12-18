@@ -101,7 +101,7 @@ Target.create "Fable" (fun _ ->
 Target.create "Repl" (fun _ ->
     // The live shader repl (docs chapter 7): serves the editor page, the
     // compiled host and the per-run compile of repl/ReplShader.fs.
-    // Requires the webgpu checkout (repl/Repl.fsproj references Wgsl there).
+    // Resolves the generator through the Fable.Wgsl source packages (paket).
     dotnet "run" (sprintf "--project \"%s\" -c Release" replServerProject) |> ignore)
 
 Target.create "Docs" (fun _ ->

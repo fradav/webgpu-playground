@@ -4,21 +4,17 @@
     <TargetFramework>net10.0</TargetFramework>
   </PropertyGroup>
   <ItemGroup>
-    <!-- port-fable-generator: background WGSL is generated in-app by the
-         100%-Fable generator living in the sibling webgpu repo (src/Wgsl DSL
-         + src/Wgsl.Backend assembler). The shared builder file is compiled
-         directly from that clone; the branch builds only where it exists. -->
-    <Compile Include="../../../dotnet/FSharp/webgpu/spike/StarryBackground.fs" />
-    <Compile Include="../../../dotnet/FSharp/webgpu/spike/StarryBuild.fs" />
-    <Compile Include="../../../dotnet/FSharp/webgpu/spike/StarryStars.fs" />
+    <!-- port-fable-generator: the WGSL is generated in-app by the
+         100%-Fable generator, consumed as the Fable.Wgsl and
+         Fable.Wgsl.Backend source packages (packed in the webgpu
+         repo, vendored in local-packages/ until published). -->
+    <Compile Include="shaders/StarryBackground.fs" />
+    <Compile Include="shaders/StarryBuild.fs" />
+    <Compile Include="shaders/StarryStars.fs" />
     <Compile Include="generated/StarryBuildShader.fs" />
     <Compile Include="generated/StarryBackgroundShader.fs" />
     <Compile Include="generated/StarryShader.fs" />
     <Compile Include="StarryDemo.fs" />
-  </ItemGroup>
-  <ItemGroup>
-    <ProjectReference Include="../../../dotnet/FSharp/webgpu/src/Wgsl/Wgsl.fsproj" />
-    <ProjectReference Include="../../../dotnet/FSharp/webgpu/src/Wgsl.Backend/Wgsl.Backend.fsproj" />
   </ItemGroup>
   <Import Project="..\.paket\Paket.Restore.targets" />
 </Project>

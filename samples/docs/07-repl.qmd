@@ -44,9 +44,9 @@ page, on ok:  import("/out/ReplShader.js?v=" + version)   ← fresh compile, fre
 createShaderModule → createRenderPipeline (auto layout) → next frame draws it
 ```
 
-`repl/Repl.fsproj` is a one-file project referencing the two generator projects
-of the sibling `webgpu` checkout (`src/Wgsl`, `src/Wgsl.Backend`); this is why
-the repl needs that checkout but no FShade: the quotation pipeline
+`repl/Repl.fsproj` is a one-file project referencing the generator through the
+`Fable.Wgsl` and `Fable.Wgsl.Backend` source packages (paket); this is why
+the repl needs no FShade and no sibling checkout: the quotation pipeline
 (`tools/ShaderGen`) is not involved anywhere. Compilation is ~1 s warm, so the
 Run button feels like a shader toy and behaves like a real build.
 
@@ -122,7 +122,7 @@ hosts where `localhost` resolves to IPv6 first, type the address, not the name.
   `d`, then restore it — the `host ()` panel shows why renamed uniforms stop
   being fed.
 - Rebuild the starry sky: the whole fragment body of
-  `StarryBackground.fs` from the `webgpu` spike compiles here as-is; paste it
+  `samples/shaders/StarryBackground.fs` compiles here as-is; paste it
   into `fs_main`, add the missing uniforms with `m.Uniform`, and the fractal
   sky runs in the repl.
 - Break it on purpose: delete the `fs_main` entry. The frame freezes on the

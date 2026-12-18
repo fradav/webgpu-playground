@@ -314,7 +314,7 @@ let init () = task {
                 (StarryBuild.buildStarryBuild ())).code
         let buildModule = mkModule "starry-build" buildWgsl
         // port-fable-generator: the background WGSL is generated at runtime by
-        // the 100%-Fable generator (sibling webgpu repo: Wgsl.Dsl builder +
+        // the 100%-Fable generator (Fable.Wgsl packages: Wgsl.Dsl builder +
         // Wgsl.Backend assembler; the spike proves the in-browser emission is
         // byte-identical to the .NET one). Uniform layout metadata still comes
         // from the generated file: the port emits the same std140 layout, so
