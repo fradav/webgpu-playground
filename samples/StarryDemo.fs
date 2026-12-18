@@ -310,7 +310,16 @@ let init () = task {
             device.createShaderModule d
 
         let buildModule = mkModule "starry-build" StarryBuildShader.code
-        let backgroundModule = mkModule "starry-background" StarryBackgroundShader.code
+        // port-fable-generator: the background WGSL is generated at runtime by
+        // the 100%-Fable generator (sibling webgpu repo: Wgsl.Dsl builder +
+        // Wgsl.Backend assembler; the spike proves the in-browser emission is
+        // byte-identical to the .NET one). Uniform layout metadata still comes
+        // from the generated file: the port emits the same std140 layout, so
+        // the bindings and buffer writes below line up unchanged.
+        let backgroundWgsl =
+            (Wgsl.Backend.Assemble.assemble Wgsl.Backend.Config.defaultConfig
+                (StarryBackground.buildStarryBackground ())).code
+        let backgroundModule = mkModule "starry-background" backgroundWgsl
         let starModule = mkModule "starry-stars" StarryShader.code
 
         // -- buffers ----------------------------------------------------------
