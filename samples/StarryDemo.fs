@@ -309,7 +309,10 @@ let init () = task {
             d.code <- code
             device.createShaderModule d
 
-        let buildModule = mkModule "starry-build" StarryBuildShader.code
+        let buildWgsl =
+            (Wgsl.Backend.Assemble.assemble Wgsl.Backend.Config.defaultConfig
+                (StarryBuild.buildStarryBuild ())).code
+        let buildModule = mkModule "starry-build" buildWgsl
         // port-fable-generator: the background WGSL is generated at runtime by
         // the 100%-Fable generator (sibling webgpu repo: Wgsl.Dsl builder +
         // Wgsl.Backend assembler; the spike proves the in-browser emission is
@@ -320,7 +323,10 @@ let init () = task {
             (Wgsl.Backend.Assemble.assemble Wgsl.Backend.Config.defaultConfig
                 (StarryBackground.buildStarryBackground ())).code
         let backgroundModule = mkModule "starry-background" backgroundWgsl
-        let starModule = mkModule "starry-stars" StarryShader.code
+        let starWgsl =
+            (Wgsl.Backend.Assemble.assemble Wgsl.Backend.Config.defaultConfig
+                (StarryStars.buildStarryStars ())).code
+        let starModule = mkModule "starry-stars" starWgsl
 
         // -- buffers ----------------------------------------------------------
         let starBytes = float (maxStarCount * starStride * 4)

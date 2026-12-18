@@ -9,6 +9,8 @@
          + src/Wgsl.Backend assembler). The shared builder file is compiled
          directly from that clone; the branch builds only where it exists. -->
     <Compile Include="../../../dotnet/FSharp/webgpu/spike/StarryBackground.fs" />
+    <Compile Include="../../../dotnet/FSharp/webgpu/spike/StarryBuild.fs" />
+    <Compile Include="../../../dotnet/FSharp/webgpu/spike/StarryStars.fs" />
     <Compile Include="generated/StarryBuildShader.fs" />
     <Compile Include="generated/StarryBackgroundShader.fs" />
     <Compile Include="generated/StarryShader.fs" />
