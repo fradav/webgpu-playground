@@ -6,7 +6,12 @@
   <ItemGroup>
     <Compile Include="generated/RaytraceShader.fs" />
     <Compile Include="generated/RaytracePresentShader.fs" />
+    <Compile Include="../../../dotnet/FSharp/webgpu/spike/RaytraceShaders.fs" />
     <Compile Include="RaytraceDemo.fs" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../../dotnet/FSharp/webgpu/src/Wgsl/Wgsl.fsproj" />
+    <ProjectReference Include="../../../dotnet/FSharp/webgpu/src/Wgsl.Backend/Wgsl.Backend.fsproj" />
   </ItemGroup>
   <Import Project="..\.paket\Paket.Restore.targets" />
 </Project>

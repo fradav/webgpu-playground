@@ -149,8 +149,15 @@ let init () = task {
             d.code <- code
             device.createShaderModule d
 
-        let traceModule = mkModule "raytrace" RaytraceShader.code
-        let presentModule = mkModule "raytrace-present" RaytracePresentShader.code
+        // port-fable-generator: the two modules are assembled at runtime by the
+        // 100%-Fable generator (sibling webgpu repo: spike/RaytraceShaders.fs
+        // through Wgsl.Backend); the generated files still provide the binding
+        // and uniform-offset metadata the buffers and bind groups below use.
+        let assemble (build : unit -> Wgsl.CModule) =
+            (Wgsl.Backend.Assemble.assemble Wgsl.Backend.Config.defaultConfig
+                (build ())).code
+        let traceModule = mkModule "raytrace" (assemble RaytraceShaders.buildRaytrace)
+        let presentModule = mkModule "raytrace-present" (assemble RaytraceShaders.buildPresent)
 
         // -- pixel storage buffer + uniforms ---------------------------------
         let pixelCount = maxWidth * maxHeight
