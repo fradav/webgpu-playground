@@ -177,23 +177,21 @@ let init () = task {
         resize ()
 
         // -- shader modules ---------------------------------------------------
-        let flowerModule =
+        // port-fable-generator: the three modules are assembled at runtime by
+        // the 100%-Fable generator (sibling webgpu repo: spike/FlowerShaders.fs
+        // through Wgsl.Backend); the generated files still provide the binding
+        // and uniform-offset metadata the buffers and bind groups below use.
+        let mkModule (label : string) (code : string) =
             let d = createEmpty<GPUShaderModuleDescriptor>
-            d.label <- Some "flower"
-            d.code <- FlowerShader.code
+            d.label <- Some label
+            d.code <- code
             device.createShaderModule d
-
-        let normalModule =
-            let d = createEmpty<GPUShaderModuleDescriptor>
-            d.label <- Some "flower-normals"
-            d.code <- NormalShader.code
-            device.createShaderModule d
-
-        let postModule =
-            let d = createEmpty<GPUShaderModuleDescriptor>
-            d.label <- Some "flower-post"
-            d.code <- PostShader.code
-            device.createShaderModule d
+        let assemble (build : unit -> Wgsl.CModule) =
+            (Wgsl.Backend.Assemble.assemble Wgsl.Backend.Config.defaultConfig
+                (build ())).code
+        let flowerModule = mkModule "flower" (assemble FlowerShaders.buildFlower)
+        let normalModule = mkModule "flower-normals" (assemble FlowerShaders.buildNormal)
+        let postModule = mkModule "flower-post" (assemble FlowerShaders.buildPost)
 
         // -- noise texture + sampler -----------------------------------------
         let! (noiseImg: HTMLImageElement) = loadImage "./assets/noise1.png"

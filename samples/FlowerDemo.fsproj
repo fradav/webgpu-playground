@@ -7,7 +7,12 @@
     <Compile Include="generated/FlowerShader.fs" />
     <Compile Include="generated/NormalShader.fs" />
     <Compile Include="generated/PostShader.fs" />
+    <Compile Include="../../../dotnet/FSharp/webgpu/spike/FlowerShaders.fs" />
     <Compile Include="FlowerDemo.fs" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../../dotnet/FSharp/webgpu/src/Wgsl/Wgsl.fsproj" />
+    <ProjectReference Include="../../../dotnet/FSharp/webgpu/src/Wgsl.Backend/Wgsl.Backend.fsproj" />
   </ItemGroup>
   <Import Project="..\.paket\Paket.Restore.targets" />
 </Project>
