@@ -1,0 +1,130 @@
+---
+title: "7. The live repl — editing an F# shader and watching it run"
+---
+
+Server: `dotnet run --project Build.fsproj -- -t Repl` · page: `http://127.0.0.1:8902/` · Source: [`tools/Repl/ReplHost.fs`](tools/Repl/ReplHost.fs) · Shader being edited: [`tools/Repl/ReplShader.fs`](tools/Repl/ReplShader.fs) · Server source: [`tools/ReplServer/Program.fs`](tools/ReplServer/Program.fs)
+
+![the repl editing ReplShader.fs, its assembled WGSL open below, plasma on the canvas](img/repl.png)
+
+Every other demo on this branch was compiled ahead of time: you read a finished
+`.fs` file, and to try a shader idea you edit it, rerun the build and reload.
+This chapter's "demo" removes that loop. The page is a text editor on the left
+and a canvas on the right; the text is F# from the 100 %-Fable shader stack
+(`Wgsl.Dsl` and `Wgsl.Backend`, the same code that generates the five ported
+demos), and pressing Run recompiles it and swaps the running pipeline without
+reloading the page. The compiler runs for real — `dotnet fable` over a one-file
+project — so anything the demos can do, the repl can do, type errors included.
+
+The point is to show where the generator stands as an authoring experience:
+shader edits take about a second, and the two failure modes of the
+wombat-style plugin stack (silent `unsupported value` fallbacks, dead shaders
+that only show up in the browser console) cannot happen here, because the
+shader body is ordinary eager F#: an ill-typed expression is an F# compile
+error, marked on its line in the editor and listed (clickable) under the canvas.
+
+---
+
+## 1. Architecture
+
+There is no in-browser compiler magic and no compiler subprocess protocol. The
+server is a plain `HttpListener` and the page re-imports a URL:
+
+```text
+editor (CodeMirror, F# highlighted)
+   │  POST /api/compile (whole file body)
+   ▼
+repl server ── writes ──► repl/ReplShader.fs
+   │        runs ────────► dotnet fable repl/Repl.fsproj -o repl/out
+   │  reply { ok, version, log, diagnostics }
+   ▼
+page, on ok:  import("/out/ReplShader.js?v=" + version)   ← fresh compile, fresh URL
+   │              shader's build () → WGSL text
+   │              shader's host ()  → uniform-block layout (offsets, kinds)
+   ▼
+createShaderModule → createRenderPipeline (auto layout) → next frame draws it
+```
+
+`repl/Repl.fsproj` is a one-file project referencing the two generator projects
+of the sibling `webgpu` checkout (`src/Wgsl`, `src/Wgsl.Backend`); this is why
+the repl needs that checkout but no FShade: the quotation pipeline
+(`tools/ShaderGen`) is not involved anywhere. Compilation is ~1 s warm, so the
+Run button feels like a shader toy and behaves like a real build.
+
+The host page ([`tools/Repl/ReplHost.fs`](tools/Repl/ReplHost.fs)) does not
+reference the generator at all. It consumes two plain-JS exports from whatever
+the user's shader compiles to, so a broken shader is a runtime import failure
+(the old frame keeps animating and the log gets the compiler output), never a
+broken page.
+
+## 2. The contract between page and shader
+
+The editable file is [`repl/ReplShader.fs`](tools/Repl/ReplShader.fs), and its
+header comment states the whole contract. Three things make it work without the
+host knowing anything about the shader:
+
+- **Entries.** The module must contain `vs_main` (one fullscreen triangle,
+  writing `Positions : vec4` and `Ndc : vec2`) and `fs_main` (reading `Ndc`,
+  writing `out_color : vec4`). The template provides both; the usual edit is
+  the body of `fs_main`.
+- **`build () : string`** returns the assembled WGSL, from
+  `Wgsl.Backend.Assemble.assemble Config.defaultConfig`. The page shows it in
+  the collapsible panel, so you can read exactly what your F# emitted.
+- **`host () : obj`** returns the uniform block as the *assembler* laid it out:
+  `{ size; fields: [{ name; offset; kind }] }`. Field order inside a uniform
+  scope is the assembler's std140 packing, not the declaration order you typed
+  (on the template it comes out as `frame, mouse, resolution, time`), so the
+  host reads offsets from here instead of hardcoding them. It then fills by
+  name each frame: `time` and `frame` as scalars, `mouse` and `resolution` as
+  `vec2<f32>`; anything it does not know stays zero.
+
+Renaming or adding uniforms therefore just works — the unknown ones read as
+zero. Changing one to a type the host cannot write (say a `mat4`) is visible
+instead of silent: `host ()` reports kind `-1` and the field stays zero.
+
+## 3. What the server does, and does not do
+
+[`tools/ReplServer/Program.fs`](tools/ReplServer/Program.fs) is about 200
+lines: four static routes (the page, the host JS, the shader output JS, the
+current source) and one compile route. A POST of the editor content writes it
+over `repl/ReplShader.fs`, runs `dotnet fable`, and answers with the exit
+status, the captured compiler output and a version counter; the hash of the
+source makes repeat compiles of unchanged text free (`unchanged: true`), which
+is what the page's boot sequence hits — it loads the on-disk source and runs
+it, and if nothing changed since the server started, the first import is
+instant.
+
+Failure is a first-class answer, not an exception: a compile failure replies
+`422` with the compiler output, the page prints it in the log panel and keeps
+the last good pipeline animating. Because the F# type checker is the shader's
+front end, the typical failure is a precise line like
+
+```text
+./repl/ReplShader.fs(68,45): error FSHARP: Type constraint mismatch.
+The type 'float' is not compatible with type 'E'
+```
+
+which reads as "you wrote `time * 1.5` where the DSL operator wants an
+expression handle: write `time * (f 1.5)`". The server parses diagnostics of
+the user file out of the compiler output and returns them beside the raw log,
+so the page can mark the offending line in the editor and list each item under
+the canvas; clicking an item jumps the cursor to it. WGSL-level mistakes (a
+renamed entry point, an unsupported construct) are caught by the device's
+`uncapturederror` handler and land in the same list, labelled `webgpu`.
+
+The server listens on the IPv4 loopback only (`http://127.0.0.1:8902/`); on
+hosts where `localhost` resolves to IPv6 first, type the address, not the name.
+
+## 4. What to try
+
+- Slow the plasma: in `bands`, drop the frequencies (`f 5.0`, `f 4.0`,
+  `f 3.0`) and watch the assembled WGSL change under the editor.
+- Move the attractor: replace `mouse` with a fixed `vec2E (f 0.5) (f 0.0)` in
+  `d`, then restore it — the `host ()` panel shows why renamed uniforms stop
+  being fed.
+- Rebuild the starry sky: the whole fragment body of
+  `StarryBackground.fs` from the `webgpu` spike compiles here as-is; paste it
+  into `fs_main`, add the missing uniforms with `m.Uniform`, and the fractal
+  sky runs in the repl.
+- Break it on purpose: delete the `fs_main` entry. The frame freezes on the
+  last good pipeline and the log explains the validation error, with nothing
+  lost from your edit.

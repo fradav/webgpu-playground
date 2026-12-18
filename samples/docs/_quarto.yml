@@ -26,8 +26,8 @@ website:
             href: 05-raytrace.qmd
           - text: "6 · Starry night"
             href: 06-starry.qmd
-          - text: "7 · Poststack"
-            href: 07-poststack.qmd
+          - text: "7 · Live repl"
+            href: 07-repl.qmd
     right:
       - text: "Demos"
         menu:
@@ -43,8 +43,6 @@ website:
             href: samples/raytrace.html
           - text: "Starry night"
             href: samples/starry.html
-          - text: "Poststack"
-            href: samples/poststack.html
 
 format:
   html:

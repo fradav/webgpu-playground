@@ -32,18 +32,20 @@ listing:
       image: img/starry.png
       path: 06-starry.qmd
       description: "A fractal star distribution, scale relativity, K41 turbulence, additive PSFs and the Olbers integral."
-    - title: "7 · Poststack"
-      image: img/poststack.png
-      path: 07-poststack.qmd
-      description: "An HDR effects rack: fused Effect.compose shaders against a ping-pong chain, reflected uniforms, GPU timestamps and 8-bit banding."
+    - title: "7 · Live repl"
+      image: img/repl.png
+      path: 07-repl.qmd
+      description: "Edit an F# shader of the 100 %-Fable generator and watch it run: dotnet fable behind a Run button, live pipeline swap, compiler errors in the log."
 ---
 
-Seven WebGPU demos live in this repository. They are meant to be read in order: each one introduces a technique the next one builds on, and together they cover the whole range from raw WGSL to FShade-generated shaders, compute-driven geometry and software ray tracing. The cards link to the chapters; the live pages are listed just below them.
+Seven demos live in this repository. They are meant to be read in order: each one introduces a technique the next one builds on, and together they cover the whole range from raw WGSL to FShade-generated shaders, compute-driven geometry and software ray tracing. The cards link to the chapters; the live pages are listed just below them.
 
 ::: {#demo-grid}
 :::
 
-Live pages: [`samples/index.html`](samples/index.html) (waterfall) · [`samples/ocean.html`](samples/ocean.html) · [`samples/flower.html`](samples/flower.html) · [`samples/lsystem.html`](samples/lsystem.html) · [`samples/raytrace.html`](samples/raytrace.html) · [`samples/starry.html`](samples/starry.html) · [`samples/poststack.html`](samples/poststack.html)
+Live pages: [`samples/index.html`](samples/index.html) (waterfall) · [`samples/ocean.html`](samples/ocean.html) · [`samples/flower.html`](samples/flower.html) · [`samples/lsystem.html`](samples/lsystem.html) · [`samples/raytrace.html`](samples/raytrace.html) · [`samples/starry.html`](samples/starry.html)
+
+The live repl is not a static page: `dotnet run --project Build.fsproj -- -t Repl`, then open `http://127.0.0.1:8902/`.
 
 Build the whole site into `_site/` and preview it:
 
@@ -57,7 +59,7 @@ quarto preview samples/docs --port 8896
 # http://localhost:8896/samples/lsystem.html  (L-system tree)
 # http://localhost:8896/samples/raytrace.html (ray tracer)
 # http://localhost:8896/samples/starry.html   (starry night)
-# http://localhost:8896/samples/poststack.html (poststack)
+# http://127.0.0.1:8902/                      (live repl; own server: ./build.sh -t Repl)
 ```
 
 ---
@@ -129,11 +131,11 @@ One ray per pixel against three analytic spheres and a mirror floor, with shadow
 
 A Nottale-inspired fractal star distribution: a number density `n(r) ∝ r^(D-3)` between a lower and an upper transition scale, a log-periodic harmonic modulation, a Big Bang horizon, and an Olbers-integral readout. A K41 turbulence field bends the stars into Van Gogh arcs. The star generator is a compute pass; the sky and the additive star billboards are render passes. All three shaders are FShade-generated.
 
-## 7. Poststack — an HDR effects rack
+## 7. The live repl — editing an F# shader and watching it run
 
-[Read the chapter](07-poststack.qmd)
+[Read the chapter](07-repl.qmd)
 
-The ray tracer now emits linear HDR radiance, and twelve effects run over it: pixelate, bloom, fov, bokeh, grade, tone map, cell shading, chromatic aberration, scanlines, vignette, grain and dither. The same F# effect functions are composed two ways: one `Effect.compose`-fused shader per chain length (registers, no intermediate textures) and a hand-rolled ping-pong chain of single-effect passes over `rgba16f` or `rgba8`. The demo compares the images, the reflected uniform layouts and the GPU timings, and the 4× zoom makes 8-bit banding visible.
+The generator as an authoring loop: a text editor over `repl/ReplShader.fs`, a real `dotnet fable` compile on Run, and a pipeline swap without page reload. The uniform layout comes from the shader's own `host ()` export, so the host never hardcodes offsets; type errors arrive as compiler messages with file and line.
 
 ---
 

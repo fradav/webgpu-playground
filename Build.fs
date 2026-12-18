@@ -11,11 +11,13 @@ let repoRoot = __SOURCE_DIRECTORY__
 let solution = Path.Combine(repoRoot, "src.slnx")
 let shaderGenProject = Path.Combine(repoRoot, "tools/ShaderGen/ShaderGen.fsproj")
 let sampleProjects =
-    [ "OceanCube"; "WaterDemo"; "FlowerDemo"; "LSystemDemo"; "RaytraceDemo"; "StarryDemo"; "PoststackDemo" ]
+    [ "OceanCube"; "WaterDemo"; "FlowerDemo"; "LSystemDemo"; "RaytraceDemo"; "StarryDemo" ]
     |> List.map (fun n -> Path.Combine(repoRoot, sprintf "samples/%s.fsproj" n))
 
 let siteDir = Path.Combine(repoRoot, "_site")
 let sampleJsDir = Path.Combine(siteDir, "samples/js")
+let replHostProject = Path.Combine(repoRoot, "repl/ReplHost.fsproj")
+let replServerProject = Path.Combine(repoRoot, "tools/ReplServer/ReplServer.fsproj")
 
 // FShade checkout used by ShaderGen. Optional: samples/generated/*.fs and
 // _site/samples/js/shaders/*.wgsl are committed, so a checkout without FShade
@@ -92,9 +94,15 @@ Target.create "BuildRelease" (fun _ ->
     Trace.log "BuildRelease done")
 
 Target.create "Fable" (fun _ ->
-    for proj in sampleProjects do
+    for proj in sampleProjects @ [ replHostProject ] do
         dotnet "fable" (sprintf "\"%s\" -o \"%s\"" proj sampleJsDir) |> ignore
     Trace.log "Fable done")
+
+Target.create "Repl" (fun _ ->
+    // The live shader repl (docs chapter 7): serves the editor page, the
+    // compiled host and the per-run compile of repl/ReplShader.fs.
+    // Requires the webgpu checkout (repl/Repl.fsproj references Wgsl there).
+    dotnet "run" (sprintf "--project \"%s\" -c Release" replServerProject) |> ignore)
 
 Target.create "Docs" (fun _ ->
     // Assemble the complete site in _site/:
@@ -110,6 +118,13 @@ Target.create "Docs" (fun _ ->
     for f in Directory.GetFiles(Path.Combine(repoRoot, "samples"), "*.fs") do
         File.Copy(f, Path.Combine(siteSamples, Path.GetFileName f), true)
     copyDir (Path.Combine(repoRoot, "tools/ShaderGen")) (Path.Combine(siteDir, "tools/ShaderGen"))
+    // Repl sources for the docs links (chapter 7): the edited shader, the host
+    // page, their projects, and the server itself.
+    let replSrc = Path.Combine(siteDir, "tools", "Repl")
+    Directory.CreateDirectory replSrc |> ignore
+    for f in [ "ReplShader.fs"; "ReplHost.fs"; "Repl.fsproj"; "ReplHost.fsproj" ] do
+        File.Copy(Path.Combine(repoRoot, "repl", f), Path.Combine(replSrc, f), true)
+    copyDir (Path.Combine(repoRoot, "tools/ReplServer")) (Path.Combine(siteDir, "tools", "ReplServer"))
     run "quarto" "render samples/docs"
     Trace.log "Docs done")
 
@@ -133,5 +148,6 @@ Target.create "Default" ignore
 "ShaderGen" ==> "BuildRelease" ==> "Fable" ==> "Docs" ==> "Sample" |> ignore
 "Sample" ==> "Default" |> ignore
 "Clean" ==> "Test" |> ignore
+"Fable" ==> "Repl" |> ignore
 
 Target.runOrDefaultWithArguments "Default"

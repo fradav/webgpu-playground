@@ -6,6 +6,10 @@
     <Project Path="samples/LSystemDemo.fsproj" />
     <Project Path="samples/RaytraceDemo.fsproj" />
     <Project Path="samples/StarryDemo.fsproj" />
-    <Project Path="samples/PoststackDemo.fsproj" />
+  </Folder>
+  <Folder Name="/repl/">
+    <Project Path="repl/ReplHost.fsproj" />
+    <Project Path="repl/Repl.fsproj" />
+    <Project Path="tools/ReplServer/ReplServer.fsproj" />
   </Folder>
 </Solution>
