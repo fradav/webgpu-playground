@@ -6,8 +6,8 @@
   <ItemGroup>
     <!-- port-fable-generator: the WGSL is generated in-app by the
          100%-Fable generator, consumed as the Fable.Wgsl and
-         Fable.Wgsl.Backend source packages (packed in the webgpu
-         repo, vendored in local-packages/ until published). -->
+         Fable.Wgsl.Backend source packages (published to nuget.org by
+         the webgpu repository through trusted publishing). -->
     <Compile Include="shaders/StarryBackground.fs" />
     <Compile Include="shaders/StarryBuild.fs" />
     <Compile Include="shaders/StarryStars.fs" />
