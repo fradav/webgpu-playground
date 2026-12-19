@@ -11,14 +11,9 @@ group Build
 
 group Main
   source https://api.nuget.org/v3/index.json
-  # Fable.Browser.WebGPU is vendored here until published to nuget.org.
-  # Refresh from the webgpu checkout: dotnet pack src/WebGPU/Browser.WebGPU.fsproj
-  #   -c Release -o nupkg  &&  cp nupkg/Fable.Browser.WebGPU.*.nupkg <this repo>/local-packages/
-  # The 100%-Fable WGSL generator is vendored the same way while unpublished:
-  #   dotnet pack src/Wgsl/Wgsl.fsproj -c Release -o nupkg
-  #   dotnet pack src/Wgsl.Backend/Wgsl.Backend.fsproj -c Release -o nupkg
-  #   cp nupkg/Fable.Wgsl*.nupkg <this repo>/local-packages/   (bump versions on refresh)
-  source local-packages
+  # Fable.Browser.WebGPU, Fable.Wgsl and Fable.Wgsl.Backend come from
+  # nuget.org, published by the webgpu repository through trusted publishing
+  # (workflow publish.yml). Bumping one means publishing it first.
   nuget Fable.Core 3.2.8
   nuget Fable.Browser.Dom 2.20.0
   nuget Fable.Browser.Event 1.7.0
