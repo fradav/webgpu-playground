@@ -23,6 +23,7 @@ open Browser
 open Browser.Types
 // Browser.Types shadows F#'s Array module; reopen it last.
 open Microsoft.FSharp.Collections
+open ShaderMetadata
 
 // ---------------------------------------------------------------------------
 // lil-gui
@@ -78,21 +79,6 @@ let bindBuffer (binding: float) (buffer: GPUBuffer) =
     e.resource <- U6.Case4 buffer
     e
 
-/// Field offsets of one reflected uniform buffer.
-let private fieldsOf scope (uniforms : (string * int * int * int * (string * int) list) list) =
-    match List.tryFind (fun (n, _, _, _, _) -> n = scope) uniforms with
-    | Some (_, _, _, _, fields) -> fields
-    | None -> []
-
-let private uniformBinding scope (uniforms : (string * int * int * int * (string * int) list) list) =
-    match List.tryFind (fun (n, _, _, _, _) -> n = scope) uniforms with
-    | Some (_, _, binding, _, _) -> float binding
-    | None -> failwithf "uniform buffer %s not found" scope
-
-let private storageBinding name (storage : (string * int * int * string) list) =
-    match List.tryFind (fun (n, _, _, _) -> n = name) storage with
-    | Some (_, _, binding, _) -> float binding
-    | None -> failwithf "storage buffer %s not found" name
 
 let private setField (data : float32[]) (fields : (string * int) list) (name : string) (value : float32) =
     match List.tryFind (fun (n, _) -> n = name) fields with
@@ -154,16 +140,15 @@ let init () = task {
             d.code <- code
             device.createShaderModule d
 
-        // port-fable-generator: the three modules are assembled at runtime by
-        // the 100%-Fable generator (samples/shaders/LSystemShaders.fs
-        // through Wgsl.Backend); the generated files still provide the binding
-        // and uniform-offset metadata the buffers and bind groups below use.
+        // Assemble the Fable DSL modules and keep their reflection metadata.
         let assemble (build : unit -> Wgsl.CModule) =
-            (Wgsl.Backend.Assemble.assemble Wgsl.Backend.Config.defaultConfig
-                (build ())).code
-        let buildModule = mkModule "lsystem-build" (assemble LSystemShaders.buildLSystemBuild)
-        let animateModule = mkModule "lsystem-animate" (assemble LSystemShaders.buildLSystemAnimate)
-        let renderModule = mkModule "lsystem-render" (assemble LSystemShaders.buildLSystem)
+            Wgsl.Backend.Assemble.assemble Wgsl.Backend.Config.defaultConfig (build ())
+        let buildShader = assemble LSystemShaders.buildLSystemBuild
+        let animateShader = assemble LSystemShaders.buildLSystemAnimate
+        let renderShader = assemble LSystemShaders.buildLSystem
+        let buildModule = mkModule "lsystem-build" buildShader.code
+        let animateModule = mkModule "lsystem-animate" animateShader.code
+        let renderModule = mkModule "lsystem-render" renderShader.code
 
         // -- storage buffers -------------------------------------------------
         let storage = GPUBufferUsage.Storage ||| GPUBufferUsage.CopyDst ||| GPUBufferUsage.CopySrc
@@ -177,17 +162,19 @@ let init () = task {
 
         // -- uniform buffers -------------------------------------------------
         let uniformUsage = GPUBufferUsage.Uniform ||| GPUBufferUsage.CopyDst
-        let buildParamsBuf = makeBuffer device "lsystem-build-params" 16. uniformUsage
-        let animateParamsBuf = makeBuffer device "lsystem-animate-params" 16. uniformUsage
-        let renderParamsBuf = makeBuffer device "lsystem-render-params" 16. uniformUsage
+        let makeUniformBuffer label shader =
+            let size = uniformSize "Uniforms" shader
+            let data = Microsoft.FSharp.Collections.Array.zeroCreate<float32> (size / 4)
+            let buffer = makeBuffer device label (float size) uniformUsage
+            data, buffer
 
-        let buildData = Microsoft.FSharp.Collections.Array.zeroCreate<float32> 4
-        let animateData = Microsoft.FSharp.Collections.Array.zeroCreate<float32> 4
-        let renderData = Microsoft.FSharp.Collections.Array.zeroCreate<float32> 4
+        let buildData, buildParamsBuf = makeUniformBuffer "lsystem-build-params" buildShader
+        let animateData, animateParamsBuf = makeUniformBuffer "lsystem-animate-params" animateShader
+        let renderData, renderParamsBuf = makeUniformBuffer "lsystem-render-params" renderShader
 
-        let buildFields = fieldsOf "Params" LSystemBuildShader.uniforms
-        let animateFields = fieldsOf "Params" LSystemAnimateShader.uniforms
-        let renderFields = fieldsOf "Params" LSystemShader.uniforms
+        let buildFields = fieldsOf "Uniforms" buildShader
+        let animateFields = fieldsOf "Uniforms" animateShader
+        let renderFields = fieldsOf "Uniforms" renderShader
 
         // -- compute pipelines -----------------------------------------------
         let mkCompute (label : string) (mod' : GPUShaderModule) (entry : string) =
@@ -200,8 +187,8 @@ let init () = task {
             d.compute <- cs
             device.createComputePipeline d
 
-        let buildPipeline = mkCompute "lsystem-build" buildModule LSystemBuildShader.entry
-        let animatePipeline = mkCompute "lsystem-animate" animateModule LSystemAnimateShader.entry
+        let buildPipeline = mkCompute "lsystem-build" buildModule (computeEntry buildShader)
+        let animatePipeline = mkCompute "lsystem-animate" animateModule (computeEntry animateShader)
 
         // -- render pipeline -------------------------------------------------
         let pd = createEmpty<GPURenderPipelineDescriptor>
@@ -210,7 +197,7 @@ let init () = task {
 
         let vs = createEmpty<GPUVertexState>
         vs.``module`` <- renderModule
-        vs.entryPoint <- Some LSystemShader.vertexEntry
+        vs.entryPoint <- Some (vertexEntry renderShader)
         let attr = createEmpty<GPUVertexAttribute>
         attr.format <- GPUVertexFormat.Float32x2
         attr.offset <- 0.
@@ -224,7 +211,7 @@ let init () = task {
 
         let fs = createEmpty<GPUFragmentState>
         fs.``module`` <- renderModule
-        fs.entryPoint <- Some LSystemShader.fragmentEntry
+        fs.entryPoint <- Some (fragmentEntry renderShader)
         let target = createEmpty<GPUColorTargetState>
         target.format <- format
         fs.targets <- ResizeArray [ target ]
@@ -249,30 +236,30 @@ let init () = task {
             device.createBindGroup d
 
         let buildBG =
-            mkBindGroup (buildPipeline.getBindGroupLayout 0.) "lsystem-build-bg" [
-                uniformBinding "Params" LSystemBuildShader.uniforms, buildParamsBuf
-                storageBinding "bufA" LSystemBuildShader.storageBuffers, bufA
-                storageBinding "bufB" LSystemBuildShader.storageBuffers, bufB
-                storageBinding "_meta" LSystemBuildShader.storageBuffers, metaBuf
-                storageBinding "segments" LSystemBuildShader.storageBuffers, segmentsBuf
-                storageBinding "stack" LSystemBuildShader.storageBuffers, stackBuf
-                storageBinding "bounds" LSystemBuildShader.storageBuffers, boundsBuf
+            mkBindGroup (buildPipeline.getBindGroupLayout (uniformGroup "Uniforms" buildShader)) "lsystem-build-bg" [
+                uniformBinding "Uniforms" buildShader, buildParamsBuf
+                storageBinding "bufA" buildShader, bufA
+                storageBinding "bufB" buildShader, bufB
+                storageBinding "meta" buildShader, metaBuf
+                storageBinding "segments" buildShader, segmentsBuf
+                storageBinding "stack" buildShader, stackBuf
+                storageBinding "bounds" buildShader, boundsBuf
             ]
 
         let animateBG =
-            mkBindGroup (animatePipeline.getBindGroupLayout 0.) "lsystem-animate-bg" [
-                uniformBinding "Params" LSystemAnimateShader.uniforms, animateParamsBuf
-                storageBinding "animated" LSystemAnimateShader.storageBuffers, animatedBuf
-                storageBinding "_meta" LSystemAnimateShader.storageBuffers, metaBuf
-                storageBinding "segments" LSystemAnimateShader.storageBuffers, segmentsBuf
-                storageBinding "bounds" LSystemAnimateShader.storageBuffers, boundsBuf
+            mkBindGroup (animatePipeline.getBindGroupLayout (uniformGroup "Uniforms" animateShader)) "lsystem-animate-bg" [
+                uniformBinding "Uniforms" animateShader, animateParamsBuf
+                storageBinding "animated" animateShader, animatedBuf
+                storageBinding "meta" animateShader, metaBuf
+                storageBinding "segments" animateShader, segmentsBuf
+                storageBinding "bounds" animateShader, boundsBuf
             ]
 
         let renderBG =
-            mkBindGroup (renderPipeline.getBindGroupLayout 0.) "lsystem-render-bg" [
-                uniformBinding "Params" LSystemShader.uniforms, renderParamsBuf
-                storageBinding "animated" LSystemShader.storageBuffers, animatedBuf
-                storageBinding "bounds" LSystemShader.storageBuffers, boundsBuf
+            mkBindGroup (renderPipeline.getBindGroupLayout (uniformGroup "Uniforms" renderShader)) "lsystem-render-bg" [
+                uniformBinding "Uniforms" renderShader, renderParamsBuf
+                storageBinding "animated" renderShader, animatedBuf
+                storageBinding "bounds" renderShader, boundsBuf
             ]
 
         // -- control panel ---------------------------------------------------
@@ -315,7 +302,9 @@ let init () = task {
         let mutable frames = 0
         let mutable manual = false
 
-        let rec frame (t : float) =
+        let mutable frame : float -> unit = fun _ -> ()
+        let mutable schedule : unit -> unit = fun () -> ()
+        frame <- fun (t : float) ->
             let now = t * 0.001
             let dt = if lastTime = 0.0 then 0.0 else min 0.1 (now - lastTime)
             lastTime <- now
@@ -388,7 +377,7 @@ let init () = task {
             window?__frames <- float frames
             if not manual then schedule ()
 
-        and schedule () =
+        schedule <- fun () ->
             if documentHidden () then
                 scheduleTimeout (fun () -> frame (nowMs ())) |> ignore
             else

@@ -1,0 +1,7 @@
+- [x] the general doc of the demos should be synched with the Fable.Wgsl new port (it still reflects the FShade code)
+- [x] integrate the repl demo like the others to be served/hosted by quarto website like other demos
+- [x] make the right footer bar of demos/doc a menu, it’s too cluttered right now
+- [x] restore the no ui shortcut
+- [x] the real time plot right to the fps should be a plain plot of the GPU load
+- [x] port `/Users/fradav/Documents/Dev/dotnet/FSharp/quarto-engines/fable-engine/fable/webgpu.qmd` to Fable.Wgsl so that the shaders are real F# code, update the tutorial, add it to /Users/fradav/Documents/Dev/Sites/webgpu-playground/samples/docs
+- [x] Braistorm an AI assisted shader generator. How could Fable/Fsharp helps it with, the idea is to have a 100% browser backed LLM with the Fable repl modifying iteratively a shader from a prompt, compiling it and assessing the result and so on.

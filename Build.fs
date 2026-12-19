@@ -11,7 +11,7 @@ let repoRoot = __SOURCE_DIRECTORY__
 let solution = Path.Combine(repoRoot, "src.slnx")
 let shaderGenProject = Path.Combine(repoRoot, "tools/ShaderGen/ShaderGen.fsproj")
 let sampleProjects =
-    [ "OceanCube"; "WaterDemo"; "FlowerDemo"; "LSystemDemo"; "RaytraceDemo"; "StarryDemo" ]
+    [ "OceanCube"; "WaterDemo"; "FlowerDemo"; "LSystemDemo"; "RaytraceDemo"; "StarryDemo"; "TutorialShaders" ]
     |> List.map (fun n -> Path.Combine(repoRoot, sprintf "samples/%s.fsproj" n))
 
 let siteDir = Path.Combine(repoRoot, "_site")
@@ -19,10 +19,9 @@ let sampleJsDir = Path.Combine(siteDir, "samples/js")
 let replHostProject = Path.Combine(repoRoot, "repl/ReplHost.fsproj")
 let replServerProject = Path.Combine(repoRoot, "tools/ReplServer/ReplServer.fsproj")
 
-// FShade checkout used by ShaderGen. Optional: samples/generated/*.fs and
-// _site/samples/js/shaders/*.wgsl are committed, so a checkout without FShade
-// (CI) still builds. Resolution order: FSHADE_ROOT env var, a sibling
-// checkout (the original webgpu layout), then the dotnet/FSharp checkout.
+// Optional legacy FShade checkout used only by the explicit ShaderGen target.
+// The demos assemble WGSL from samples/shaders at runtime and do not depend on
+// samples/generated or on a sibling FShade checkout during a normal build.
 let private fshadeWgslProject =
     [ match Environment.GetEnvironmentVariable "FSHADE_ROOT" with
       | null | "" -> ()
@@ -79,8 +78,9 @@ Target.create "Clean" (fun _ ->
     Trace.log "Clean done")
 
 Target.create "ShaderGen" (fun _ ->
-    // Pre-step: regenerate samples/generated/*.fs and _site/samples/js/shaders/*.wgsl
-    // from the F# shader sources in tools/ShaderGen (via FShade.WGSL).
+    // Optional legacy regeneration of samples/generated/*.fs and
+    // _site/samples/js/shaders/*.wgsl from tools/ShaderGen (via FShade.WGSL).
+    // This target is not part of the default BuildRelease/Fable/Docs chain.
     match fshadeWgslProject with
     | None ->
         Trace.log
@@ -108,13 +108,15 @@ Target.create "Docs" (fun _ ->
     // Assemble the complete site in _site/:
     //   _site/            - Quarto docs (index.html, chapters, img/, site_libs/)
     //   _site/samples/    - sample pages, Fable output (js/), vendor/, assets/
-    //   _site/tools/      - ShaderGen sources, linked from the docs
+    //   _site/tools/      - optional legacy ShaderGen sources and REPL sources
     let siteSamples = Path.Combine(siteDir, "samples")
     Directory.CreateDirectory siteSamples |> ignore
     for f in Directory.GetFiles(Path.Combine(repoRoot, "samples/site")) do
         File.Copy(f, Path.Combine(siteSamples, Path.GetFileName f), true)
     copyDir (Path.Combine(repoRoot, "samples/site/vendor")) (Path.Combine(siteSamples, "vendor"))
     copyDir (Path.Combine(repoRoot, "samples/site/assets")) (Path.Combine(siteSamples, "assets"))
+    copyDir (Path.Combine(repoRoot, "samples/shaders")) (Path.Combine(siteSamples, "shaders"))
+    copyDir (Path.Combine(repoRoot, "samples/generated")) (Path.Combine(siteSamples, "generated"))
     for f in Directory.GetFiles(Path.Combine(repoRoot, "samples"), "*.fs") do
         File.Copy(f, Path.Combine(siteSamples, Path.GetFileName f), true)
     copyDir (Path.Combine(repoRoot, "tools/ShaderGen")) (Path.Combine(siteDir, "tools/ShaderGen"))
@@ -142,10 +144,9 @@ Target.create "Sample" ignore
 Target.create "Default" ignore
 
 // ——— Dependencies ———
-// ShaderGen must run before the sample projects are compiled (they include the
-// generated F# shader modules) and before Fable emits JS. Docs assembles the
-// static sample pages and renders the Quarto site into _site/.
-"ShaderGen" ==> "BuildRelease" ==> "Fable" ==> "Docs" ==> "Sample" |> ignore
+// The default path uses the 100%-Fable shader sources. ShaderGen remains an
+// explicit legacy target for regenerating the old committed artifacts.
+"BuildRelease" ==> "Fable" ==> "Docs" ==> "Sample" |> ignore
 "Sample" ==> "Default" |> ignore
 "Clean" ==> "Test" |> ignore
 "Fable" ==> "Repl" |> ignore

@@ -1,6 +1,6 @@
 // ---------------------------------------------------------------------------
 // The live-repl shader. Edit this file (or the editor at
-// http://127.0.0.1:8902/) and press Run: the repl server recompiles it with
+// the Quarto preview origin and press Run: the repl server recompiles it with
 // `dotnet fable` in this project, and the page re-imports and re-renders.
 //
 // The contract with the host page (repl/ReplHost.fs):
@@ -59,7 +59,7 @@ let shader () : CModule =
         // warp the plane with a slow circular drift
         let q =
             m.Declare("q",
-                p + vec2E (sin (y p * (f 3.0) + time)) (cos (x p * (f 2.0) - time * (f 0.7)))
+                p + vec2E (sin (y p * (f 10.0) + time)) (cos (x p * (f 2.0) - time * (f 0.7)))
                     * (f 0.35))
 
         let d = m.Declare("d", length (p - mouse))

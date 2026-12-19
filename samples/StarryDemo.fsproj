@@ -11,9 +11,7 @@
     <Compile Include="shaders/StarryBackground.fs" />
     <Compile Include="shaders/StarryBuild.fs" />
     <Compile Include="shaders/StarryStars.fs" />
-    <Compile Include="generated/StarryBuildShader.fs" />
-    <Compile Include="generated/StarryBackgroundShader.fs" />
-    <Compile Include="generated/StarryShader.fs" />
+    <Compile Include="ShaderMetadata.fs" />
     <Compile Include="StarryDemo.fs" />
   </ItemGroup>
   <Import Project="..\.paket\Paket.Restore.targets" />

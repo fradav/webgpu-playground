@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<title>Fable shader repl — WGSL live</title>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<link rel="stylesheet" href="./vendor/codemirror/codemirror.css"/>
+<link rel="stylesheet" href="./vendor/codemirror/material-darker.css"/>
+<style>
+  html, body { margin: 0; height: 100%; background: #0b1d2c; color: #cfe6f7;
+               font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  body { display: flex; flex-direction: column; }
+  #server-note { flex: 0 0 auto; padding: 6px 10px; background: #102b40;
+                 border-bottom: 1px solid #1e3a52; color: #9fc5df; }
+  #server-note[hidden] { display: none; }
+  #server-note a { color: #cfe6f7; }
+  #wrap { display: flex; flex: 1 1 auto; min-height: 0; }
+  #left { width: 46%; min-width: 380px; display: flex; flex-direction: column;
+          border-right: 1px solid #1e3a52; }
+  #bar { display: flex; align-items: center; gap: 10px; padding: 8px 10px;
+         border-bottom: 1px solid #1e3a52; }
+  #bar h1 { font-size: 13px; margin: 0; font-weight: 600; flex: 1; color: #9fd0f0; }
+  #status { color: #7fa8c4; }
+  #status.bad { color: #e88; }
+  #run { background: #14405e; color: #cfe6f7; border: 1px solid #2e6a96;
+         border-radius: 4px; padding: 3px 14px; font: inherit; cursor: pointer; }
+  #run:hover { background: #1a527a; }
+  #editor { flex: 1 1 auto; min-height: 0; overflow: hidden; }
+  .CodeMirror { height: 100%; font: inherit; }
+  .cm-s-material-darker.CodeMirror { background: #081622; color: #d6e6f2; }
+  .cm-s-material-darker .CodeMirror-gutters { background: #081622; border-right: 1px solid #143046; }
+  .cm-s-material-darker .CodeMirror-linenumber { color: #4e7290; }
+  .cm-s-material-darker .cm-comment { color: #8aa6bd; font-style: italic; }
+  .cm-repl-error { background: rgba(255, 80, 80, 0.16); }
+  .cm-repl-warning { background: rgba(255, 200, 60, 0.10); }
+  details { border-top: 1px solid #1e3a52; }
+  summary { padding: 6px 10px; cursor: pointer; color: #7fa8c4; }
+  details pre { margin: 0; padding: 8px 12px 12px; max-height: 260px;
+                overflow: auto; color: #9cc4de; font: inherit; }
+  #right { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  #gpu { flex: 1; width: 100%; display: block; background: #000; }
+  #errorsbox { border-top: 1px solid #1e3a52; max-height: 150px; overflow: auto;
+               display: none; }
+  #errors { list-style: none; margin: 0; padding: 6px 0; }
+  #errors li { padding: 2px 12px; cursor: pointer; white-space: pre-wrap; }
+  #errors li:hover { background: #12293c; }
+  #errors li .loc { color: #7fa8c4; }
+  #errors li.error .sev { color: #ff7b72; }
+  #errors li.warning .sev { color: #e8c06a; }
+  #errors li.webgpu .sev { color: #ff9b5e; }
+  #logbox { border-top: 1px solid #1e3a52; max-height: 170px; overflow: auto; }
+  #log { margin: 0; padding: 8px 12px; color: #e8b08d; font: inherit;
+         white-space: pre-wrap; }
+</style>
+<script src="./vendor/codemirror/codemirror.js"></script>
+<script src="./vendor/codemirror/mllike.js"></script>
+</head>
+<body>
+<div id="server-note">
+  Static preview: compilation requires the REPL server. Start the combined preview with
+  <code>quarto preview samples/docs --no-browser --port 8896</code>,
+  or run <code>./build.sh -t Repl</code>.
+</div>
+<div id="wrap">
+  <div id="left">
+    <div id="bar">
+      <h1>Fable shader repl</h1>
+      <span id="status">booting…</span>
+      <button id="run">Run ⌘↵</button>
+    </div>
+    <div id="editor"></div>
+    <details id="wgsl-details">
+      <summary>assembled WGSL</summary>
+      <pre id="wgsl"></pre>
+    </details>
+  </div>
+  <div id="right">
+    <canvas id="gpu"></canvas>
+    <div id="errorsbox"><ul id="errors"></ul></div>
+    <div id="logbox"><pre id="log"></pre></div>
+  </div>
+</div>
+<script type="module" src="./ui.js?v=9"></script>
+<script>
+  // A Quarto preview can serve this page, but only ReplServer implements the
+  // same-origin API used for loading and compiling the F# source.
+  fetch("/api/source").then(function (response) {
+    const contentType = response.headers.get("Content-Type") || "";
+    if (!response.ok || contentType.indexOf("text/plain") === -1) {
+      throw new Error("REPL server unavailable");
+    }
+    return response.text();
+  }).then(function () {
+    document.getElementById("server-note").hidden = true;
+    import("./js/ReplHost.js").catch(function (error) {
+      const status = document.getElementById("status");
+      status.textContent = "REPL host failed to load";
+      status.classList.add("bad");
+      console.error(error);
+    });
+  }).catch(function () {
+    const status = document.getElementById("status");
+    status.textContent = "REPL server required";
+    status.classList.add("bad");
+  });
+</script>
+</body>
+</html>

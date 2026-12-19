@@ -3,11 +3,17 @@ project:
   # The whole site is assembled in _site/: the docs at the root, the demos
   # under samples/. This is also what `quarto preview samples/docs` serves.
   output-dir: ../../_site
+  # Quarto delegates HTTP serving to ReplServer so the docs, tutorial and REPL
+  # API share the port requested on the command line.
+  preview:
+    serve:
+      cmd: "dotnet run --project ../tools/ReplServer/ReplServer.fsproj -c Release -- --port {port}"
+      ready: '\[repl\] serving'
 
 website:
   title: "The demos, explained"
   page-footer:
-    left: "Fable + WebGPU + FShade — demo documentation"
+    left: "Fable + WebGPU + Fable.Wgsl — demo documentation"
   navbar:
     left:
       - text: "Overview"
@@ -28,6 +34,9 @@ website:
             href: 06-starry.qmd
           - text: "7 · Live repl"
             href: 07-repl.qmd
+          - text: "8 · WebGPU tutorial"
+            href: 08-webgpu-tutorial.qmd
+
     right:
       - text: "Demos"
         menu:
@@ -43,6 +52,8 @@ website:
             href: samples/raytrace.html
           - text: "Starry night"
             href: samples/starry.html
+          - text: "Live repl"
+            href: samples/repl.html
 
 format:
   html:
@@ -57,4 +68,4 @@ format:
     highlight-style: github
 
 execute:
-  enabled: false
+  enabled: true

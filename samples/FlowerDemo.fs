@@ -16,6 +16,7 @@ open Browser
 open Browser.Types
 // Browser.Types defines JS globals that shadow F#'s Array module; reopen it last.
 open Microsoft.FSharp.Collections
+open ShaderMetadata
 
 // ---------------------------------------------------------------------------
 // Scene / geometry constants
@@ -177,21 +178,20 @@ let init () = task {
         resize ()
 
         // -- shader modules ---------------------------------------------------
-        // port-fable-generator: the three modules are assembled at runtime by
-        // the 100%-Fable generator (samples/shaders/FlowerShaders.fs
-        // through Wgsl.Backend); the generated files still provide the binding
-        // and uniform-offset metadata the buffers and bind groups below use.
+        // Assemble the Fable DSL modules and keep their reflection metadata.
         let mkModule (label : string) (code : string) =
             let d = createEmpty<GPUShaderModuleDescriptor>
             d.label <- Some label
             d.code <- code
             device.createShaderModule d
         let assemble (build : unit -> Wgsl.CModule) =
-            (Wgsl.Backend.Assemble.assemble Wgsl.Backend.Config.defaultConfig
-                (build ())).code
-        let flowerModule = mkModule "flower" (assemble FlowerShaders.buildFlower)
-        let normalModule = mkModule "flower-normals" (assemble FlowerShaders.buildNormal)
-        let postModule = mkModule "flower-post" (assemble FlowerShaders.buildPost)
+            Wgsl.Backend.Assemble.assemble Wgsl.Backend.Config.defaultConfig (build ())
+        let flowerShader = assemble FlowerShaders.buildFlower
+        let normalShader = assemble FlowerShaders.buildNormal
+        let postShader = assemble FlowerShaders.buildPost
+        let flowerModule = mkModule "flower" flowerShader.code
+        let normalModule = mkModule "flower-normals" normalShader.code
+        let postModule = mkModule "flower-post" postShader.code
 
         // -- noise texture + sampler -----------------------------------------
         let! (noiseImg: HTMLImageElement) = loadImage "./assets/noise1.png"
@@ -277,30 +277,28 @@ let init () = task {
         let posZ = Microsoft.FSharp.Collections.Array.zeroCreate<float> vertsPerSheet
 
         // -- uniforms ----------------------------------------------------------
-        let uniFloats = FlowerShader.bufferSize / 4
-        let uniData = Microsoft.FSharp.Collections.Array.zeroCreate<float32> uniFloats
-        let uniBuf =
-            makeBuffer device "flower-uniforms" (float FlowerShader.bufferSize)
-                (GPUBufferUsage.CopyDst ||| GPUBufferUsage.Uniform)
-        let postData =
-            Microsoft.FSharp.Collections.Array.zeroCreate<float32> (PostShader.bufferSize / 4)
-        let postBuf =
-            makeBuffer device "flower-post-uniforms" (float PostShader.bufferSize)
-                (GPUBufferUsage.CopyDst ||| GPUBufferUsage.Uniform)
-        let postOff (name: string) = PostShader.offsets.[name] / 4
+        // The assembler reflects the actual layout of each Fable shader.
+        let makeUniformBuffer label shader =
+            let size = uniformSize "Uniforms" shader
+            let data = Microsoft.FSharp.Collections.Array.zeroCreate<float32> (size / 4)
+            let buffer =
+                makeBuffer device label (float size)
+                    (GPUBufferUsage.CopyDst ||| GPUBufferUsage.Uniform)
+            data, buffer
+
+        let uniData, uniBuf = makeUniformBuffer "flower-uniforms" flowerShader
+        let postData, postBuf = makeUniformBuffer "flower-post-uniforms" postShader
+        let normalData, normalBuf = makeUniformBuffer "flower-normal-uniforms" normalShader
+
+        let postOff (name: string) = fieldOffset "Uniforms" postShader name / 4
         let offOutline = postOff "outline"
         let offTexel = postOff "texelSize"
 
         // The normal pass has its own view/proj block.
-        let normalData =
-            Microsoft.FSharp.Collections.Array.zeroCreate<float32> (NormalShader.bufferSize / 4)
-        let normalBuf =
-            makeBuffer device "flower-normal-uniforms" (float NormalShader.bufferSize)
-                (GPUBufferUsage.CopyDst ||| GPUBufferUsage.Uniform)
-        let normalOff (name: string) = NormalShader.offsets.[name] / 4
+        let normalOff (name: string) = fieldOffset "Uniforms" normalShader name / 4
         let offNView = normalOff "view"
         let offNProj = normalOff "proj"
-        let off (name: string) = FlowerShader.offsets.[name] / 4
+        let off (name: string) = fieldOffset "Uniforms" flowerShader name / 4
         let offView = off "view"
         let offProj = off "proj"
         let offResolution = off "resolution"
@@ -349,12 +347,12 @@ let init () = task {
         pd.label <- Some "flower"
         pd.layout <- U2.Case2 GPUAutoLayoutMode.Auto
         pd.vertex <-
-            vertexStateAttrs flowerModule FlowerShader.vertexEntry 24.
+            vertexStateAttrs flowerModule (vertexEntry flowerShader) 24.
                 // generated locations are alphabetical: Nrm@0 (offset 12), Pos@1 (offset 0)
                 [ (12., GPUVertexFormat.Float32x3); (0., GPUVertexFormat.Float32x3) ]
         let fs = createEmpty<GPUFragmentState>
         fs.``module`` <- flowerModule
-        fs.entryPoint <- Some FlowerShader.fragmentEntry
+        fs.entryPoint <- Some (fragmentEntry flowerShader)
         fs.targets <- colorTarget format
         pd.fragment <- Some fs
         let prim = createEmpty<GPUPrimitiveState>
@@ -369,11 +367,11 @@ let init () = task {
         npd.label <- Some "flower-normals"
         npd.layout <- U2.Case2 GPUAutoLayoutMode.Auto
         npd.vertex <-
-            vertexStateAttrs normalModule NormalShader.vertexEntry 24.
+            vertexStateAttrs normalModule (vertexEntry normalShader) 24.
                 [ (12., GPUVertexFormat.Float32x3); (0., GPUVertexFormat.Float32x3) ]
         let nfs = createEmpty<GPUFragmentState>
         nfs.``module`` <- normalModule
-        nfs.entryPoint <- Some NormalShader.fragmentEntry
+        nfs.entryPoint <- Some (fragmentEntry normalShader)
         nfs.targets <- colorTarget GPUTextureFormat.Rgba8Unorm
         npd.fragment <- Some nfs
         let nprim = createEmpty<GPUPrimitiveState>
@@ -389,11 +387,11 @@ let init () = task {
         ppd.layout <- U2.Case2 GPUAutoLayoutMode.Auto
         let pvs = createEmpty<GPUVertexState>
         pvs.``module`` <- postModule
-        pvs.entryPoint <- Some PostShader.vertexEntry
+        pvs.entryPoint <- Some (vertexEntry postShader)
         ppd.vertex <- pvs
         let pfs = createEmpty<GPUFragmentState>
         pfs.``module`` <- postModule
-        pfs.entryPoint <- Some PostShader.fragmentEntry
+        pfs.entryPoint <- Some (fragmentEntry postShader)
         pfs.targets <- colorTarget format
         ppd.fragment <- Some pfs
         let pprim = createEmpty<GPUPrimitiveState>
@@ -409,17 +407,17 @@ let init () = task {
             e.resource <- res
             e
         let bgDesc = createEmpty<GPUBindGroupDescriptor>
-        bgDesc.layout <- pipeline.getBindGroupLayout (float FlowerShader.group)
+        bgDesc.layout <- pipeline.getBindGroupLayout (uniformGroup "Uniforms" flowerShader)
         bgDesc.entries <-
-            ResizeArray [ entry 0. (U6.Case4 uniBuf)
+            ResizeArray [ entry (uniformBinding "Uniforms" flowerShader) (U6.Case4 uniBuf)
                           entry 1. (U6.Case3 noiseView)
                           entry 2. (U6.Case1 noiseSampler) ]
         let bindGroup = device.createBindGroup bgDesc
 
         let normalBG =
             let d = createEmpty<GPUBindGroupDescriptor>
-            d.layout <- normalPipeline.getBindGroupLayout (float NormalShader.group)
-            d.entries <- ResizeArray [ entry 0. (U6.Case4 normalBuf) ]
+            d.layout <- normalPipeline.getBindGroupLayout (uniformGroup "Uniforms" normalShader)
+            d.entries <- ResizeArray [ entry (uniformBinding "Uniforms" normalShader) (U6.Case4 normalBuf) ]
             device.createBindGroup d
 
         let postSampler =
@@ -452,9 +450,9 @@ let init () = task {
             depthView <-
                 Some (makeView "flower-depth" GPUTextureFormat.Depth24plus GPUTextureUsage.RenderAttachment)
             let d = createEmpty<GPUBindGroupDescriptor>
-            d.layout <- postPipeline.getBindGroupLayout (float PostShader.group)
+            d.layout <- postPipeline.getBindGroupLayout (uniformGroup "Uniforms" postShader)
             d.entries <-
-                ResizeArray [ entry 0. (U6.Case4 postBuf)
+                ResizeArray [ entry (uniformBinding "Uniforms" postShader) (U6.Case4 postBuf)
                               entry 1. (U6.Case3 colorView.Value)
                               entry 2. (U6.Case3 normalView.Value)
                               entry 3. (U6.Case1 postSampler)
@@ -759,7 +757,8 @@ let init () = task {
         let mutable last = 0.
         let mutable frames = 0
 
-        let rec frame (tms: float) =
+        let mutable frame : float -> unit = fun _ -> ()
+        frame <- fun (tms: float) ->
             let wall = tms * 0.001
             let dt =
                 if last = 0. then 0.016

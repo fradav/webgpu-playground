@@ -303,7 +303,8 @@ let private init () = task {
         }
 
         // -- frame loop: fill the uniforms by name, draw the triangle ---------
-        let rec frame () =
+        let mutable frame : unit -> unit = fun () -> ()
+        frame <- fun () ->
             resize ()
             match current with
             | None -> ()

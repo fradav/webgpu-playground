@@ -1160,7 +1160,8 @@ let init () = task {
         let hudEl = document.getElementById "hud"
         let mutable hudParticles = -1
 
-        let rec frame (tms: float) =
+        let mutable frame : float -> unit = fun _ -> ()
+        frame <- fun (tms: float) ->
             let wall = tms * 0.001
             let rawDt =
                 if last = 0. then 0.016

@@ -20,6 +20,9 @@ group Main
   nuget Fable.Browser.WebGPU 0.1.0
   nuget Fable.Wgsl 0.1.0
   nuget Fable.Wgsl.Backend 0.1.0
+  # Kept as a direct dependency so small F# tools can reference it without
+  # inheriting the unrelated FAKE Build group.
+  nuget FSharp.Core
 
 group Test
   source https://api.nuget.org/v3/index.json

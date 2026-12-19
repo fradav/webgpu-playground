@@ -2,38 +2,27 @@
 title: "7. The live repl — editing an F# shader and watching it run"
 ---
 
-Server: `dotnet run --project Build.fsproj -- -t Repl` · page: `http://127.0.0.1:8902/` · Source: [`tools/Repl/ReplHost.fs`](tools/Repl/ReplHost.fs) · Shader being edited: [`tools/Repl/ReplShader.fs`](tools/Repl/ReplShader.fs) · Server source: [`tools/ReplServer/Program.fs`](tools/ReplServer/Program.fs)
+Preview: `quarto preview samples/docs --no-browser --port 8896` · page: `http://127.0.0.1:8896/samples/repl.html` · Source: [`tools/Repl/ReplHost.fs`](tools/Repl/ReplHost.fs) · Shader being edited: [`tools/Repl/ReplShader.fs`](tools/Repl/ReplShader.fs) · Server source: [`tools/ReplServer/Program.fs`](tools/ReplServer/Program.fs)
 
 ![the repl editing ReplShader.fs, its assembled WGSL open below, plasma on the canvas](img/repl.png)
 
-Every other demo on this branch was compiled ahead of time: you read a finished
-`.fs` file, and to try a shader idea you edit it, rerun the build and reload.
-This chapter's "demo" removes that loop. The page is a text editor on the left
-and a canvas on the right; the text is F# from the 100 %-Fable shader stack
-(`Wgsl.Dsl` and `Wgsl.Backend`, the same code that generates the five ported
-demos), and pressing Run recompiles it and swaps the running pipeline without
-reloading the page. The compiler runs for real — `dotnet fable` over a one-file
-project — so anything the demos can do, the repl can do, type errors included.
+The REPL adds a server-driven edit/compile loop to the same F# shader stack used by the demos. The regular demos assemble WGSL in the browser from `samples/shaders/*.fs`; the REPL recompiles its editable file with `dotnet fable` when Run is pressed. The REPL page is the same kind of page as the other demos: `samples/site/repl.html` is copied to `_site/samples/repl.html` by the Docs target and is linked from both navigation menus. The page puts a text editor on the left and a canvas on the right. The text uses the 100%-Fable shader stack: F# with `Wgsl.Dsl` and `Wgsl.Backend`. Pressing Run recompiles it and swaps the running pipeline without reloading the page.
 
-The point is to show where the generator stands as an authoring experience:
-shader edits take about a second, and the two failure modes of the
-wombat-style plugin stack (silent `unsupported value` fallbacks, dead shaders
-that only show up in the browser console) cannot happen here, because the
-shader body is ordinary eager F#: an ill-typed expression is an F# compile
-error, marked on its line in the editor and listed (clickable) under the canvas.
+A static Quarto preview can serve the HTML, CSS and JavaScript, but it cannot execute `dotnet fable`. The project preview configuration starts `ReplServer` as the external preview server, so the docs, tutorial, demos and REPL API share the requested port. After `./build.sh -t Docs`, run `quarto preview samples/docs --no-browser --port 8896` and open `http://127.0.0.1:8896/samples/repl.html`; no cross-origin proxy or CORS setup is needed.
+
+Shader edits take about a second. The older plugin stack had two failure modes: silent `unsupported value` fallbacks and dead shaders that only showed up in the browser console. Neither failure can happen here. The shader body is ordinary eager F#, so an ill-typed expression is an F# compile error. The editor marks the error on its line and lists it as a clickable item under the canvas.
 
 ---
 
 ## 1. Architecture
 
-There is no in-browser compiler magic and no compiler subprocess protocol. The
-server is a plain `HttpListener` and the page re-imports a URL:
+There is no in-browser F# compiler. `ReplServer` is a plain `HttpListener` which serves both the assembled Quarto site (`_site`) and the REPL API. The page re-imports a URL after each successful compilation:
 
 ```text
-editor (CodeMirror, F# highlighted)
-   │  POST /api/compile (whole file body)
+samples/repl.html (CodeMirror, F# highlighted; served by ReplServer)
+   │  POST /api/compile (whole file body, same origin)
    ▼
-repl server ── writes ──► repl/ReplShader.fs
+ReplServer ── writes ──► repl/ReplShader.fs
    │        runs ────────► dotnet fable repl/Repl.fsproj -o repl/out
    │  reply { ok, version, log, diagnostics }
    ▼
@@ -44,87 +33,42 @@ page, on ok:  import("/out/ReplShader.js?v=" + version)   ← fresh compile, fre
 createShaderModule → createRenderPipeline (auto layout) → next frame draws it
 ```
 
-`repl/Repl.fsproj` is a one-file project referencing the generator through the
-`Fable.Wgsl` and `Fable.Wgsl.Backend` source packages (paket); this is why
-the repl needs no FShade and no sibling checkout: the quotation pipeline
-(`tools/ShaderGen`) is not involved anywhere. Compilation is ~1 s warm, so the
-Run button feels like a shader toy and behaves like a real build.
+`repl/Repl.fsproj` is a one-file project that references the WGSL backend through the `Fable.Wgsl` and `Fable.Wgsl.Backend` source packages (paket). The repl therefore needs no FShade and no sibling checkout. The old `tools/ShaderGen` and `samples/generated` modules are optional legacy artifacts and are not involved in the REPL. Compilation takes ~1 s warm, so the Run button behaves like a real build.
 
-The host page ([`tools/Repl/ReplHost.fs`](tools/Repl/ReplHost.fs)) does not
-reference the generator at all. It consumes two plain-JS exports from whatever
-the user's shader compiles to, so a broken shader is a runtime import failure
-(the old frame keeps animating and the log gets the compiler output), never a
-broken page.
+The host page (repository source `repl/ReplHost.fs`, published as [`tools/Repl/ReplHost.fs`](tools/Repl/ReplHost.fs)) does not reference `tools/ShaderGen`. It consumes two plain-JS exports from whatever the user's shader compiles to. A broken shader causes a runtime import failure rather than a broken page. The old frame keeps animating, and the log gets the compiler output.
 
 ## 2. The contract between page and shader
 
-The editable file is [`repl/ReplShader.fs`](tools/Repl/ReplShader.fs), and its
-header comment states the whole contract. Three things make it work without the
-host knowing anything about the shader:
+The editable file is [`repl/ReplShader.fs`](tools/Repl/ReplShader.fs). Its header comment states the whole contract. Three things make it work without the host knowing anything about the shader:
 
-- **Entries.** The module must contain `vs_main` (one fullscreen triangle,
-  writing `Positions : vec4` and `Ndc : vec2`) and `fs_main` (reading `Ndc`,
-  writing `out_color : vec4`). The template provides both; the usual edit is
-  the body of `fs_main`.
-- **`build () : string`** returns the assembled WGSL, from
-  `Wgsl.Backend.Assemble.assemble Config.defaultConfig`. The page shows it in
-  the collapsible panel, so you can read exactly what your F# emitted.
-- **`host () : obj`** returns the uniform block as the *assembler* laid it out:
-  `{ size; fields: [{ name; offset; kind }] }`. Field order inside a uniform
-  scope is the assembler's std140 packing, not the declaration order you typed
-  (on the template it comes out as `frame, mouse, resolution, time`), so the
-  host reads offsets from here instead of hardcoding them. It then fills by
-  name each frame: `time` and `frame` as scalars, `mouse` and `resolution` as
-  `vec2<f32>`; anything it does not know stays zero.
+- **Entries.** The module must contain `vs_main` (one fullscreen triangle, writing `Positions : vec4` and `Ndc : vec2`) and `fs_main` (reading `Ndc`, writing `out_color : vec4`). The template provides both. The usual edit is the body of `fs_main`.
+- **`build () : string`** returns the assembled WGSL from `Wgsl.Backend.Assemble.assemble Config.defaultConfig`. The page shows it in the collapsible panel, so you can read exactly what your F# emitted.
+- **`host () : obj`** returns the uniform block as the *assembler* laid it out: `{ size; fields: [{ name; offset; kind }] }`. Field order inside a uniform scope is the assembler's std140 packing. It does not follow the declaration order you typed. On the template, it comes out as `frame, mouse, resolution, time`, so the host reads offsets from here instead of hardcoding them. The host then fills each field by name: `time` and `frame` as scalars, `mouse` and `resolution` as `vec2<f32>`. Anything it does not know stays zero.
 
-Renaming or adding uniforms therefore just works — the unknown ones read as
-zero. Changing one to a type the host cannot write (say a `mat4`) is visible
-instead of silent: `host ()` reports kind `-1` and the field stays zero.
+Renaming or adding uniforms therefore works; the unknown ones read as zero. Changing one to a type the host cannot write, say a `mat4`, is visible instead of silent. `host ()` reports kind `-1`, and the field stays zero.
 
-## 3. What the server does, and does not do
+## 3. What the server does and does not do
 
-[`tools/ReplServer/Program.fs`](tools/ReplServer/Program.fs) is about 200
-lines: four static routes (the page, the host JS, the shader output JS, the
-current source) and one compile route. A POST of the editor content writes it
-over `repl/ReplShader.fs`, runs `dotnet fable`, and answers with the exit
-status, the captured compiler output and a version counter; the hash of the
-source makes repeat compiles of unchanged text free (`unchanged: true`), which
-is what the page's boot sequence hits — it loads the on-disk source and runs
-it, and if nothing changed since the server started, the first import is
-instant.
+[`tools/ReplServer/Program.fs`](tools/ReplServer/Program.fs) serves the assembled site from `_site` and keeps the REPL routes alongside it. `/` serves `_site/index.html` when the Docs target has assembled it, and otherwise redirects to `/samples/repl.html`; other `/samples/...` requests use the assembled files, with a fallback to `samples/site` when only the Repl target has run. The host JS, shader output and vendored assets remain available at `/js/...`, `/out/...` and `/vendor/...`. The CodeMirror assets are shared with the demos through `samples/site/vendor/codemirror`.
 
-Failure is a first-class answer, not an exception: a compile failure replies
-`422` with the compiler output, the page prints it in the log panel and keeps
-the last good pipeline animating. Because the F# type checker is the shader's
-front end, the typical failure is a precise line like
+The two API routes are `GET /api/source`, which returns the current `repl/ReplShader.fs`, and `POST /api/compile`. A POST of the editor content overwrites `repl/ReplShader.fs`, runs `dotnet fable` and answers with the exit status, the captured compiler output and a version counter. The source hash makes repeat compiles of unchanged text free (`unchanged: true`). The page's boot sequence uses this path: it loads the on-disk source and runs it. If nothing changed since the server started, the first import is instant.
+
+With a plain static preview, `/api/source` and `/api/compile` do not exist. The page keeps its explicit “REPL server required” notice; it does not pretend to compile F# in the browser. The configured Quarto preview avoids that fallback by starting `ReplServer` through `project.preview.serve`. The standalone `./build.sh -t Repl` target remains available when only the editor is needed.
+
+A compile failure is a normal response, not an exception. The server replies `422` with the compiler output. The page prints it in the log panel and keeps the last good pipeline animating. Because the F# type checker is the shader's front end, the typical failure is a precise line like
 
 ```text
 ./repl/ReplShader.fs(68,45): error FSHARP: Type constraint mismatch.
 The type 'float' is not compatible with type 'E'
 ```
 
-which reads as "you wrote `time * 1.5` where the DSL operator wants an
-expression handle: write `time * (f 1.5)`". The server parses diagnostics of
-the user file out of the compiler output and returns them beside the raw log,
-so the page can mark the offending line in the editor and list each item under
-the canvas; clicking an item jumps the cursor to it. WGSL-level mistakes (a
-renamed entry point, an unsupported construct) are caught by the device's
-`uncapturederror` handler and land in the same list, labelled `webgpu`.
+The message reads as "you wrote `time * 1.5` where the DSL operator wants an expression handle: write `time * (f 1.5)`". The server extracts diagnostics for the user file from the compiler output and returns them beside the raw log. The page can mark the offending line in the editor and list each item under the canvas. Clicking an item jumps the cursor to it. The device's `uncapturederror` handler catches WGSL-level mistakes, such as a renamed entry point or an unsupported construct, and adds them to the same list, labelled `webgpu`.
 
-The server listens on the IPv4 loopback only (`http://127.0.0.1:8902/`); on
-hosts where `localhost` resolves to IPv6 first, type the address, not the name.
+The external preview server registers both `http://127.0.0.1:8896/` and `http://localhost:8896/` (using the port requested by Quarto). Either hostname serves the docs and REPL; for example, the REPL page is at `http://localhost:8896/samples/repl.html`.
 
 ## 4. What to try
 
-- Slow the plasma: in `bands`, drop the frequencies (`f 5.0`, `f 4.0`,
-  `f 3.0`) and watch the assembled WGSL change under the editor.
-- Move the attractor: replace `mouse` with a fixed `vec2E (f 0.5) (f 0.0)` in
-  `d`, then restore it — the `host ()` panel shows why renamed uniforms stop
-  being fed.
-- Rebuild the starry sky: the whole fragment body of
-  `samples/shaders/StarryBackground.fs` compiles here as-is; paste it
-  into `fs_main`, add the missing uniforms with `m.Uniform`, and the fractal
-  sky runs in the repl.
-- Break it on purpose: delete the `fs_main` entry. The frame freezes on the
-  last good pipeline and the log explains the validation error, with nothing
-  lost from your edit.
+- Slow the plasma: in `bands`, drop the frequencies (`f 5.0`, `f 4.0`, `f 3.0`) and watch the assembled WGSL change under the editor.
+- Move the attractor: replace `mouse` with a fixed `vec2E (f 0.5) (f 0.0)` in `d`, then restore it. The `host ()` panel shows why renamed uniforms stop being fed.
+- Rebuild the starry sky: the whole fragment body of `samples/shaders/StarryBackground.fs` compiles here as-is. Paste it into `fs_main` and add the missing uniforms with `m.Uniform`. The fractal sky then runs in the repl.
+- Break it on purpose: delete the `fs_main` entry. The frame freezes on the last good pipeline, and the log explains the validation error. Your edit stays intact.

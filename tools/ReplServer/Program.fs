@@ -1,13 +1,17 @@
-// The live-repl server for the shader playground page.
+// The live-repl server for the shader playground site.
 //
-// Serves the editor page (repl/site/index.html), the compiled host app
-// (_site/samples/js, built by the Fable target), the user shader's compiled
-// output (repl/out), and two API routes:
+// Serves the assembled Quarto site (_site), with source-sample fallback for a
+// Repl-only build, the editor page (samples/site/repl.html), the compiled host
+// app (_site/samples/js, built by the Fable target), and the user shader's
+// compiled output (repl/out). The API routes are:
 //   GET  /api/source   -> the current repl/ReplShader.fs text
 //   POST /api/compile  -> body replaces repl/ReplShader.fs, `dotnet fable`
 //                         recompiles repl/Repl.fsproj into repl/out, and the
 //                         reply is { ok, version, unchanged, log }.
 // The page re-imports repl/out/ReplShader.js?v=<version> after each success.
+// `/` serves the assembled site's index when present, and otherwise redirects
+// to `/samples/repl.html`; the editor and the rest of the site share one origin
+// and need no CORS configuration.
 //
 // Start it through FAKE: dotnet run --project Build.fsproj -- -t Repl
 module ReplServer
@@ -23,7 +27,8 @@ let mutable repoRoot = ""
 let shaderSource () = Path.Combine(repoRoot, "repl", "ReplShader.fs")
 let replProject () = Path.Combine(repoRoot, "repl", "Repl.fsproj")
 let replOutDir () = Path.Combine(repoRoot, "repl", "out")
-let siteDir () = Path.Combine(repoRoot, "repl", "site")
+let staticSiteDir () = Path.Combine(repoRoot, "_site")
+let sourceSiteDir () = Path.Combine(repoRoot, "samples", "site")
 let hostJsDir () = Path.Combine(repoRoot, "_site", "samples", "js")
 
 let mutable version = 0
@@ -91,10 +96,12 @@ let private runFable () =
 let private compile (source : string) =
     lock compileLock (fun () ->
         let hash = sha source
+        // A failed compile leaves the submitted source on disk. Always write
+        // before the unchanged fast path so a later valid request restores it.
+        File.WriteAllText(shaderSource (), source)
         if hash = lastOkHash && File.Exists(Path.Combine(replOutDir (), "ReplShader.js")) then
             { ok = true; version = version; unchanged = true; log = "unchanged since the last successful compile"; diagnostics = lastOkDiags }
         else
-            File.WriteAllText(shaderSource (), source)
             let exit, raw = runFable ()
             // Fable encodes soft line breaks inside diagnostics as \x1d; keep
             // them for parsing, show them as real newlines in the log panel.
@@ -106,22 +113,40 @@ let private compile (source : string) =
                 lastOkDiags <- diags
                 { ok = true; version = version; unchanged = false; log = log; diagnostics = diags }
             else
+                // Fable may emit JS despite errors; do not reuse it as a good compile.
+                lastOkHash <- ""
                 { ok = false; version = version; unchanged = false; log = log; diagnostics = diags })
 
 let private mime (path : string) =
     match Path.GetExtension path with
-    | ".js" -> "text/javascript; charset=utf-8"
+    | ".js" | ".mjs" -> "text/javascript; charset=utf-8"
     | ".html" -> "text/html; charset=utf-8"
     | ".css" -> "text/css; charset=utf-8"
     | ".json" -> "application/json; charset=utf-8"
     | ".map" -> "application/json; charset=utf-8"
     | ".svg" -> "image/svg+xml"
     | ".png" -> "image/png"
+    | ".jpg" | ".jpeg" -> "image/jpeg"
+    | ".gif" -> "image/gif"
+    | ".webp" -> "image/webp"
+    | ".ico" -> "image/x-icon"
+    | ".woff" -> "font/woff"
+    | ".woff2" -> "font/woff2"
+    | ".ttf" -> "font/ttf"
+    | ".otf" -> "font/otf"
+    | ".xml" -> "application/xml; charset=utf-8"
+    | ".txt" -> "text/plain; charset=utf-8"
+    | ".wasm" -> "application/wasm"
     | _ -> "application/octet-stream"
+
+let private resolveIndex (path : string) =
+    // Quarto strips `index.html` from links on HTTP; serve directory indexes.
+    if Directory.Exists path then Path.Combine(path, "index.html")
+    else path
 
 /// Serve <rel> under <root>, refusing anything that escapes it.
 let private serveFile (root : string) (rel : string) (resp : HttpListenerResponse) =
-    let full = Path.GetFullPath(Path.Combine(root, rel))
+    let full = Path.GetFullPath(Path.Combine(root, rel)) |> resolveIndex
     if not (full.StartsWith(root, StringComparison.Ordinal)) || not (File.Exists full) then
         resp.StatusCode <- 404
         resp.Close()
@@ -133,6 +158,21 @@ let private serveFile (root : string) (rel : string) (resp : HttpListenerRespons
         fs.CopyTo resp.OutputStream
         resp.Close()
 
+/// Serve an assembled site file, falling back to samples/site when the Repl
+/// target has run Fable but Docs has not assembled the HTML yet.
+let private serveStatic (rel : string) (resp : HttpListenerResponse) =
+    let siteRel = rel.TrimStart('/')
+    let assembled = Path.Combine(staticSiteDir (), siteRel) |> resolveIndex
+    if File.Exists assembled then
+        serveFile (staticSiteDir ()) siteRel resp
+    else
+        let sourceRel =
+            if siteRel.StartsWith("samples/", StringComparison.Ordinal) then
+                Path.Combine("samples", "site", siteRel.Substring "samples/".Length)
+            else
+                siteRel
+        serveFile repoRoot sourceRel resp
+
 let private respondText (status : int) (contentType : string) (body : string) (resp : HttpListenerResponse) =
     let bytes = Encoding.UTF8.GetBytes body
     resp.StatusCode <- status
@@ -140,6 +180,11 @@ let private respondText (status : int) (contentType : string) (body : string) (r
     resp.Headers.["Cache-Control"] <- "no-store"
     resp.ContentLength64 <- int64 bytes.Length
     resp.OutputStream.Write(bytes, 0, bytes.Length)
+    resp.Close()
+
+let private redirect (location : string) (resp : HttpListenerResponse) =
+    resp.StatusCode <- 302
+    resp.RedirectLocation <- location
     resp.Close()
 
 let private jsonOptions =
@@ -151,7 +196,12 @@ let private handle (req : HttpListenerRequest) (resp : HttpListenerResponse) =
     let u = req.Url.AbsolutePath
     try
         match req.HttpMethod, u with
-        | "GET", "/" -> serveFile (siteDir ()) "index.html" resp
+        | "GET", "/" ->
+            let index = Path.Combine(staticSiteDir (), "index.html")
+            if File.Exists index then
+                serveFile (staticSiteDir ()) "index.html" resp
+            else
+                redirect "/samples/repl.html" resp
         | "GET", "/api/source" ->
             respondText 200 "text/plain; charset=utf-8" (File.ReadAllText(shaderSource ())) resp
         | "POST", "/api/compile" ->
@@ -165,7 +215,9 @@ let private handle (req : HttpListenerRequest) (resp : HttpListenerResponse) =
         | "GET", _ when u.StartsWith("/out/", StringComparison.Ordinal) ->
             serveFile (replOutDir ()) (u.Substring 5) resp
         | "GET", _ when u.StartsWith("/vendor/", StringComparison.Ordinal) ->
-            serveFile (Path.Combine(siteDir (), "vendor")) (u.Substring 8) resp
+            serveFile (Path.Combine(sourceSiteDir (), "vendor")) (u.Substring 8) resp
+        | "GET", _ ->
+            serveStatic (u.Substring 1) resp
         | _ ->
             resp.StatusCode <- 404
             resp.Close()
@@ -183,13 +235,15 @@ let main argv =
     // Warm the first compile so opening the page is enough to render.
     let first = compile (File.ReadAllText(shaderSource ()))
     printfn "[repl] initial compile %s (version %d)" (if first.ok then "ok" else "FAILED") first.version
-    let listener = HttpListener()
-    // IPv4 loopback only. HttpListener rejects [::1] prefixes; on hosts where
-    // localhost resolves to IPv6 first, open http://127.0.0.1:<port>/ instead.
+    let listener = new HttpListener()
+    // Quarto prints and opens localhost. Register both loopback names: an
+    // HttpListener prefix for 127.0.0.1 otherwise rejects localhost requests
+    // with a 404 before they reach the handler.
     listener.Prefixes.Add(sprintf "http://127.0.0.1:%d/" port)
+    listener.Prefixes.Add(sprintf "http://localhost:%d/" port)
     listener.Start()
-    printfn "[repl] serving http://127.0.0.1:%d/  (root %s, Ctrl+C to stop)" port repoRoot
-    let cts = CancellationTokenSource()
+    printfn "[repl] serving http://localhost:%d/  (root %s, Ctrl+C to stop)" port repoRoot
+    let cts = new CancellationTokenSource()
     Console.CancelKeyPress.Add(fun _ -> cts.Cancel(); listener.Stop())
     let token = cts.Token
     while not token.IsCancellationRequested do
