@@ -27,6 +27,16 @@ open Microsoft.FSharp.Collections
 [<Emit("fetch($0).then(function (r) { return r.text(); })")>]
 let private fetchText (url : string) : Task<string> = jsNative
 
+/// Fetch text only when the host answers 2xx with text/plain; `null` otherwise.
+/// A static host (Quarto preview, GitHub Pages) answers /api/* with an HTML
+/// 404 page, which is not the REPL API.
+[<Emit("fetch($0).then(function (r) { var ct = r.headers.get('Content-Type') || ''; if (!r.ok || ct.indexOf('text/plain') === -1) return null; return r.text(); }).catch(function () { return null; })")>]
+let private tryFetchText (url : string) : Task<obj> = jsNative
+
+/// Same for a JSON endpoint (the static site ships ./ai-prompt.json).
+[<Emit("fetch($0).then(function (r) { var ct = r.headers.get('Content-Type') || ''; if (!r.ok || ct.indexOf('json') === -1) return null; return r.text(); }).catch(function () { return null; })")>]
+let private tryFetchJson (url : string) : Task<obj> = jsNative
+
 [<Emit("fetch('/api/compile', { method: 'POST', body: $0 }).then(function (r) { return r.text().then(function (t) { return { status: r.status, body: t }; }); })")>]
 let private postCompile (source : string) : Task<obj> = jsNative
 
@@ -35,6 +45,9 @@ let private importJs (url : string) : Task<obj> = jsNative
 
 [<Emit("JSON.parse($0)")>]
 let private parseJson<'T> (s : string) : 'T = jsNative
+
+[<Emit("new URL($0, document.baseURI).href")>]
+let private resolveUrl (rel : string) : string = jsNative
 
 type ShaderDiagnostic = { line : int; col : int; severity : string; message : string }
 type CompileReply =
@@ -77,6 +90,13 @@ let private setStatus (bad : bool) (s : string) =
     e?className <- if bad then (if cls.Contains "bad" then cls else cls + " bad")
                    else cls.Replace(" bad", "")
 
+let private aiStatus (bad : bool) (s : string) =
+    let e = el "aistatus"
+    e?textContent <- s
+    let cls = string e?className
+    e?className <- if bad then (if cls.Contains "bad" then cls else cls + " bad")
+                   else cls.Replace(" bad", "")
+
 let private appendLog (s : string) =
     let p = el "log"
     p?textContent <- string p?textContent + s + "\n"
@@ -110,6 +130,63 @@ let private clearErrorList () =
     eb?style?display <- "none"
 
 // ---------------------------------------------------------------------------
+// In-browser LLM prompt (Transformers.js through samples/site/ai.js)
+// ---------------------------------------------------------------------------
+
+/// The prompt texts live in repl/ai-prompt.json (served at /api/prompt) so
+/// the offline eval harness (tools/ai-eval) and the page use the same text.
+type AiPrompt = { system : string; user : string }
+
+let private fetchPrompt () : Task<AiPrompt> = task {
+    let! serverText = tryFetchJson "/api/prompt"
+    let! text =
+        if isNull serverText then fetchText "./ai-prompt.json"
+        else task { return string serverText }
+    return parseJson<AiPrompt> text
+}
+
+/// Split the leading comment block from the code: the model does not need the
+/// header documentation and the token budget is small.
+let private splitHeader (source : string) =
+    let lines = source.Replace("\r\n", "\n").Split('\n')
+    let mutable i = 0
+    while i < lines.Length && (lines.[i].Trim().StartsWith("//") || lines.[i].Trim() = "") do
+        i <- i + 1
+    let header = if i = 0 then "" else String.Join("\n", lines.[0 .. i - 1])
+    let body = if i >= lines.Length then "" else String.Join("\n", lines.[i ..])
+    header, body
+
+let private userPrompt (template : string) (body : string) (request : string) =
+    template.Replace("{{request}}", request).Replace("{{code}}", body.TrimEnd())
+
+/// First fenced block of the reply (```...```), or the whole reply when the
+/// model did not fence it.
+let private extractCode (reply : string) =
+    let r = reply.Replace("\r\n", "\n")
+    // Thinking mode wraps the reasoning in <think>…</think>; the file is in
+    // the answer after the closing tag.
+    let closeThink = r.LastIndexOf("</think>")
+    let r = if closeThink >= 0 then r.Substring(closeThink + 8) else r
+    let start = r.IndexOf("```")
+    if start < 0 then r.Trim() + "\n"
+    else
+        let lineEnd = r.IndexOf('\n', start)
+        if lineEnd < 0 then r.Trim() + "\n"
+        else
+            let close = r.IndexOf("```", lineEnd + 1)
+            let code =
+                if close < 0 then r.Substring(lineEnd + 1)
+                else r.Substring(lineEnd + 1, close - lineEnd - 1)
+            code.Trim() + "\n"
+
+/// Put the original header comment back when the model dropped it.
+let private withHeader (header : string) (code : string) =
+    let trimmed = code.TrimStart()
+    if header <> "" && trimmed.StartsWith("module ReplShader") then
+        header.TrimEnd() + "\n\n" + trimmed
+    else code
+
+// ---------------------------------------------------------------------------
 // WebGPU host
 // ---------------------------------------------------------------------------
 
@@ -132,6 +209,12 @@ let mutable mouseY = 0.0
 let mutable frames = 0
 
 let private init () = task {
+    // The REPL server answers /api/source with the editable shader; a static
+    // host (Quarto preview, GitHub Pages) does not, so the page falls back to
+    // the precompiled preview shipped next to it in ./repl/.
+    let! serverSource = tryFetchText "/api/source"
+    let serverMode = not (isNull serverSource)
+    if serverMode then (el "server-note")?hidden <- true
     // -- editor first, so it paints before the GPU handshake ------------------
     let mutable trigger = (fun () -> ())
     let opts : obj = createEmpty<obj>
@@ -148,6 +231,7 @@ let private init () = task {
     keys?("Cmd-Enter") <- onRun
     opts?extraKeys <- keys
     let cm = makeEditor (unbox (el "editor")) opts
+    (el "aibar")?hidden <- false
     let mutable marked : (int * string) list = []
 
     let canvas = unbox<HTMLCanvasElement> (el "gpu")
@@ -251,9 +335,45 @@ let private init () = task {
 
             (pipeline, bindGroup, data, fields, code)
 
-        let run () = task {
+        let mutable lastGoodSource = ""
+        let mutable staticSource = ""
+
+        // Install a compiled shader module as the current pipeline and show its
+        // WGSL; shared by the server compile and the static preview.
+        let activate (shader : obj) =
+            let pipeline, bindGroup, data, fields, code = buildState shader
+            current <-
+                Some
+                    {
+                        pipeline = pipeline
+                        bindGroup = Option.map fst bindGroup
+                        buffer = match bindGroup with Some (_, b) -> b | None -> Unchecked.defaultof<GPUBuffer>
+                        data = data
+                        fields = fields
+                    }
+            setText "wgsl" code
+            let wd = el "wgsl-details"
+            ignore (wd?setAttribute("open", ""))
+
+        let runStatic () : Task<bool> = task {
+            setStatus false "loading static preview…"
+            try
+                let! shader = importJs (resolveUrl "./repl/ReplShader.js") : Task<obj>
+                activate shader
+                lastGoodSource <- staticSource
+                setStatus false "ok · static preview"
+                return true
+            with e ->
+                setStatus true "shader module failed"
+                addErrorItem "error" "module" (string e.Message) (fun () -> ())
+                appendLog (string e.Message)
+                return false
+        }
+
+        let runServer () : Task<bool> = task {
             setStatus false "compiling…"
-            let! raw = postCompile (string (cm?getValue ()))
+            let source = string (cm?getValue ())
+            let! raw = postCompile source
             let reply = parseJson<CompileReply> (string raw?body)
 
             // repaint diagnostics: lines in the editor, list under the canvas
@@ -272,22 +392,12 @@ let private init () = task {
             if not reply.ok then
                 setStatus true "compile failed — last good frame kept"
                 appendLog reply.log
+                return false
             else
                 try
                     let! shader = importJs (sprintf "/out/ReplShader.js?v=%d" reply.version) : Task<obj>
-                    let pipeline, bindGroup, data, fields, code = buildState shader
-                    current <-
-                        Some
-                            {
-                                pipeline = pipeline
-                                bindGroup = Option.map fst bindGroup
-                                buffer = match bindGroup with Some (_, b) -> b | None -> Unchecked.defaultof<GPUBuffer>
-                                data = data
-                                fields = fields
-                            }
-                    setText "wgsl" code
-                    let wd = el "wgsl-details"
-                    ignore (wd?setAttribute("open", ""))
+                    activate shader
+                    lastGoodSource <- source
                     let mutable warnCount = 0
                     for d in reply.diagnostics do
                         if d.severity = "warning" then warnCount <- warnCount + 1
@@ -295,11 +405,24 @@ let private init () = task {
                         (sprintf "ok · v%d · %s%s" reply.version
                             (if reply.unchanged then "unchanged" else "compiled")
                             (if warnCount > 0 then sprintf " · %d warning(s)" warnCount else ""))
+                    return true
                 with e ->
                     setStatus true "shader module failed"
                     addErrorItem "error" "module" (string e.Message) (fun () -> ())
                     appendLog (string e.Message)
                     appendLog reply.log
+                    return false
+        }
+
+        let run () : Task<bool> = task {
+            if serverMode then
+                return! runServer ()
+            elif staticSource = "" || string (cm?getValue ()) = staticSource then
+                return! runStatic ()
+            else
+                setStatus true "static preview — compiling needs the local REPL server"
+                appendLog "Static preview: the shader is precompiled. Run ./build.sh -t Repl (or the Quarto preview server) to compile edits."
+                return false
         }
 
         // -- frame loop: fill the uniforms by name, draw the triangle ---------
@@ -346,14 +469,94 @@ let private init () = task {
 
         frame ()
 
+        // -- in-browser LLM: prompt -> edit -> compile -> render --------------
+        let generateBtn = el "generate"
+        let promptEl = el "prompt"
+        let mutable busy = false
+
+        let generate () : Task<unit> = task {
+            if not busy then
+                let request = (string (promptEl?value)).Trim()
+                if request = "" then
+                    aiStatus true "llm: type a prompt first"
+                else
+                    busy <- true
+                    generateBtn?disabled <- true
+                    try
+                        aiStatus false "llm: loading module…"
+                        let! ai = importJs (resolveUrl "./ai.js")
+                        let modelId = string ((el "model")?value)
+                        aiStatus false (sprintf "llm: loading %s…" modelId)
+                        let onProgress (msg : string) =
+                            if not (isNull msg) && msg <> "" then
+                                aiStatus false ("llm: " + msg)
+                                if msg.Contains "failed" then appendLog ("LLM: " + msg)
+                        do! (awaitAny (ai?ensure(modelId, onProgress)) : Task<unit>)
+                        aiStatus false "llm: generating…"
+                        setText "aireply" ""
+                        let mutable chars = 0
+                        let onToken (tok : string) =
+                            chars <- chars + tok.Length
+                            let pre = el "aireply"
+                            pre?textContent <- string pre?textContent + tok
+                            aiStatus false (sprintf "llm: generating… %d chars" chars)
+                        let header, body = splitHeader (string (cm?getValue ()))
+                        let thinking = unbox<bool> ((el "thinking")?``checked``)
+                        let! prompt = fetchPrompt ()
+                        let! reply = (awaitAny (ai?generate(prompt.system, userPrompt prompt.user body request, onToken, thinking)) : Task<string>)
+                        let code = extractCode (string reply)
+                        if code.Trim() = "" then
+                            aiStatus true "llm: empty reply"
+                        elif not (code.Contains "let shader") then
+                            // thinking mode can exhaust the token budget inside
+                            // its reasoning trace, leaving no code block: never
+                            // write a non-shader reply over the editor.
+                            aiStatus true "llm: reply had no shader code — last good shader kept"
+                        else
+                            cm?setValue (withHeader header code) |> ignore
+                            ignore ((el "aireply-details")?setAttribute("open", ""))
+                            if serverMode then
+                                aiStatus false "llm: done — compiling…"
+                                let! ok = run ()
+                                if ok then aiStatus false "llm: done — shader live"
+                                else aiStatus true "llm: compile failed — last good shader kept"
+                            else
+                                aiStatus true "llm: F# updated in the editor — compiling needs the local REPL server"
+                                appendLog "Static preview: the generated F# is in the editor; run the REPL server to compile it."
+                    with e ->
+                        aiStatus true ("llm: " + string e.Message)
+                        appendLog ("LLM: " + string e.Message)
+                    busy <- false
+                    generateBtn?disabled <- false
+        }
+
+        let revertBtn = el "revert"
+        revertBtn?addEventListener("click", fun (_ : Event) ->
+            if lastGoodSource <> "" then
+                cm?setValue lastGoodSource |> ignore
+                run () |> ignore
+            ()) |> ignore
+
+        generateBtn?addEventListener("click", fun (_ : Event) -> generate () |> ignore; ()) |> ignore
+        promptEl?addEventListener("keydown", fun (e : Event) ->
+            let ev : obj = unbox e
+            if (unbox<bool> ev?ctrlKey || unbox<bool> ev?metaKey) && string ev?key = "Enter" then
+                ev?preventDefault () |> ignore
+                generate () |> ignore
+            ()) |> ignore
+
         // -- boot: load the on-disk source and run it once --------------------
         let runBtn = el "run"
         runBtn?addEventListener("click", fun (_ : Event) -> run () |> ignore; ()) |> ignore
         trigger <- fun () -> run () |> ignore
 
-        let! src = fetchText "/api/source"
+        let! src =
+            if serverMode then task { return string serverSource }
+            else fetchText "./repl/ReplShader.fs"
+        if not serverMode then staticSource <- src
         cm?setValue src |> ignore
-        do! run ()
+        let! _ = run ()
+        return ()
 }
 
 init () |> ignore

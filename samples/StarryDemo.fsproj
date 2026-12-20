@@ -11,6 +11,7 @@
     <Compile Include="shaders/StarryBackground.fs" />
     <Compile Include="shaders/StarryBuild.fs" />
     <Compile Include="shaders/StarryStars.fs" />
+    <Compile Include="shaders/StarryPresent.fs" />
     <Compile Include="ShaderMetadata.fs" />
     <Compile Include="StarryDemo.fs" />
   </ItemGroup>

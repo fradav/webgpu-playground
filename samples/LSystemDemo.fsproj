@@ -5,6 +5,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="ShaderMetadata.fs" />
+    <Compile Include="LSystemGrammar.fs" />
     <Compile Include="shaders/LSystemShaders.fs" />
     <Compile Include="LSystemDemo.fs" />
   </ItemGroup>

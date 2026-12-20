@@ -52,9 +52,18 @@ function installStyle() {
     #demo-nav .menu a:hover { opacity: 1; color: #fff; background: rgba(255, 255, 255, .07); }
     #demo-nav .menu a.current { color: #fff; font-weight: 600; opacity: 1; }
     #demo-nav .menu .docs { margin-top: 4px; border-top: 1px solid rgba(255, 255, 255, .1); border-radius: 0 0 6px 6px; }
-    body.no-ui #demo-nav, body.no-ui #perf-hud, body.no-ui #hud, body.no-ui .lil-gui {
+    body.no-ui #demo-nav, body.no-ui #demo-license, body.no-ui #perf-hud, body.no-ui #hud, body.no-ui .lil-gui {
       display: none !important;
     }
+    #demo-license {
+      position: fixed; left: 50%; bottom: 10px; transform: translateX(-50%);
+      z-index: 20; padding: 4px 9px; border-radius: 999px;
+      font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+      color: #cfe3f2; background: rgba(8, 12, 16, .62);
+      border: 1px solid rgba(255, 255, 255, .14); white-space: nowrap;
+      text-decoration: none; backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+    }
+    #demo-license:hover { color: #fff; border-color: rgba(255, 255, 255, .3); }
     #perf-hud {
       position: fixed; left: 12px; top: 10px; z-index: 20;
       display: flex; align-items: center; gap: 8px;
@@ -67,6 +76,8 @@ function installStyle() {
     }
     #perf-hud canvas { display: block; width: 84px; height: 18px; }
     #perf-hud .fps { min-width: 52px; text-align: right; }
+    /* Pages with a top toolbar (the repl) dock the HUD over their canvas. */
+    #perf-hud.docked { position: absolute; left: 12px; top: 12px; }
   `;
   document.head.appendChild(style);
 }
@@ -88,11 +99,27 @@ function installNav() {
   });
 }
 
+function installLicense() {
+  const license = document.createElement("a");
+  license.id = "demo-license";
+  license.href = "../LICENSE-CC-BY-4.0";
+  license.rel = "license";
+  license.textContent = "© François-David Collin · CC BY 4.0";
+  license.title = "Site content licensed under Creative Commons Attribution 4.0 International";
+  document.body.appendChild(license);
+}
+
 function installPerfHud() {
   const hud = document.createElement("div");
   hud.id = "perf-hud";
   hud.innerHTML = `<span class="fps">-- fps</span><canvas width="168" height="36"></canvas>`;
-  document.body.appendChild(hud);
+  const dock = document.getElementById("hud-host");
+  if (dock) {
+    hud.classList.add("docked");
+    dock.appendChild(hud);
+  } else {
+    document.body.appendChild(hud);
+  }
 
   const fpsEl = hud.querySelector(".fps");
   const canvas = hud.querySelector("canvas");
@@ -194,5 +221,6 @@ function installNoUiShortcut() {
 
 installStyle();
 installNav();
+installLicense();
 installPerfHud();
 installNoUiShortcut();

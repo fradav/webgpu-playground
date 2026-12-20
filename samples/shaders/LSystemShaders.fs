@@ -1,122 +1,165 @@
-/// The L-system demo's three shader modules (build: grammar expansion + turtle,
-/// animate: chain walk + wind, render: instance quads) re-expressed as eager F#
-/// building the IR through Wgsl.Dsl: the phase-3 port of
-/// tools/ShaderGen/LSystem.fs from the webgpu-playground FShade.WGSL pipeline.
-///
-/// Shared file like StarryBackground.fs: compiled by tests/Wgsl.Golden.Tests
-/// (committed port golds), by the -t Spike runner (Fable byte-compare) and by
-/// the webgpu-playground demo (in-app assembly, branch port-fable-generator).
-///
-/// Each pass has its own Params scope; uniform fields are declared in the
-/// metadata's (alphabetical) field order and the storage buffers in the
-/// metadata's binding order (the layout sorts storages by name, which matches).
-/// Declares are entry-scoped: everything that changes inside a loop or a
-/// conditional is an inlined expression or an Assign of an entry-level var.
+/// GPU L-system shaders. Grammar expansion is performed by Fable and uploaded
+/// as symbols; these modules interpret the symbols with a 3D turtle, animate
+/// the resulting hierarchy, and draw instanced branch quads.
 module LSystemShaders
 
 open Wgsl
 open Wgsl.Dsl
 
-// ------------------------------------------------------------------
-// Shared types and constants (identical numbers to the host source)
-// ------------------------------------------------------------------
+// All storage structs contain only 32-bit scalar fields. Their sizes therefore
+// match the host's explicit buffer strides without hidden vector alignment.
+let private boundsType (m: Shader) : CType =
+    m.Struct("Bounds",
+        [ CType.f32, "minX"; CType.f32, "maxX"
+          CType.f32, "minY"; CType.f32, "maxY"
+          CType.f32, "minZ"; CType.f32, "maxZ" ])
 
-let private boundsType (m : Shader) : CType =
-    m.Struct("Bounds", [ CType.f32, "minX"; CType.f32, "maxX"; CType.f32, "minY"; CType.f32, "maxY" ])
-
-let private segmentType (m : Shader) : CType =
+/// World orientation columns followed by hierarchy and growth metadata.
+let private segmentType (m: Shader) : CType =
     m.Struct("Segment",
-        [ CType.f32, "ax"; CType.f32, "ay"; CType.f32, "bx"; CType.f32, "by"
-          CType.i32, "parent"; CType.f32, "restAngle"; CType.f32, "length"
+        [ CType.f32, "x0"; CType.f32, "x1"; CType.f32, "x2"
+          CType.f32, "y0"; CType.f32, "y1"; CType.f32, "y2"
+          CType.f32, "z0"; CType.f32, "z1"; CType.f32, "z2"
+          CType.i32, "parent"; CType.f32, "length"
           CType.f32, "depth"; CType.f32, "order"; CType.i32, "chain" ])
 
-let private animSegmentType (m : Shader) : CType =
+let private animSegmentType (m: Shader) : CType =
     m.Struct("AnimSegment",
-        [ CType.f32, "ax"; CType.f32, "ay"; CType.f32, "bx"; CType.f32, "by"
+        [ CType.f32, "ax"; CType.f32, "ay"; CType.f32, "az"
+          CType.f32, "bx"; CType.f32, "by"; CType.f32, "bz"
           CType.f32, "depth"; CType.f32, "order" ])
 
-/// SegmentLength 0.085 * RefLengthFactor 0.8788972... inlined by the host.
+let private stackType (m: Shader) : CType =
+    m.Struct("StackEntry",
+        [ CType.f32, "px"; CType.f32, "py"; CType.f32, "pz"
+          CType.f32, "x0"; CType.f32, "x1"; CType.f32, "x2"
+          CType.f32, "y0"; CType.f32, "y1"; CType.f32, "y2"
+          CType.f32, "z0"; CType.f32, "z1"; CType.f32, "z2"
+          CType.i32, "parent"; CType.f32, "depth" ])
+
 let private segLen = 0.07470626384019852
-/// The host's start angle constant (f32 print of 90° as it was authored).
-let private startAngle = 1.570796251296997
-/// Turtle start y (world).
 let private startY = -0.949999988079071
 let private minusFactor = 0.9276812076568604
 let private plusFactor = 1.1583597660064697
 
-// ASCII symbol codes used by the grammar buffer.
 let private sF = u 70u
 let private sPlus = u 43u
 let private sMinus = u 45u
 let private sOpen = u 91u
 let private sClose = u 93u
-let private sX = u 88u
+let private sAmp = u 38u       // &
+let private sCircumflex = u 94u // ^
+let private sBackslash = u 92u  // \
+let private sSlash = u 47u      // /
+
+/// A host-side orientation value. X/Y/Z are the world-space columns of the
+/// local coordinate frame; Y is the turtle's forward direction.
+type private Orientation =
+    { X: E
+      Y: E
+      Z: E }
+
+let private identityOrientation =
+    { X = vec3E (f 1.0) (f 0.0) (f 0.0)
+      Y = vec3E (f 0.0) (f 1.0) (f 0.0)
+      Z = vec3E (f 0.0) (f 0.0) (f 1.0) }
+
+let private orientationFields (o: Orientation) =
+    [ x o.X; y o.X; z o.X
+      x o.Y; y o.Y; z o.Y
+      x o.Z; y o.Z; z o.Z ]
+
+let private orientationOf (value: E) : Orientation =
+    { X = vec3E (field "x0" value) (field "x1" value) (field "x2" value)
+      Y = vec3E (field "y0" value) (field "y1" value) (field "y2" value)
+      Z = vec3E (field "z0" value) (field "z1" value) (field "z2" value) }
+
+/// Local rotations use the turtle's own axes, so the same symbols work in 2D
+/// and in a fully three-dimensional tree.
+let private rotateZ (o: Orientation) angle =
+    let c = cos angle
+    let s = sin angle
+    { X = o.X * c + o.Y * s
+      Y = o.Y * c - o.X * s
+      Z = o.Z }
+
+let private rotateY (o: Orientation) angle =
+    let c = cos angle
+    let s = sin angle
+    { X = o.X * c - o.Z * s
+      Y = o.Y
+      Z = o.X * s + o.Z * c }
+
+let private rotateX (o: Orientation) angle =
+    let c = cos angle
+    let s = sin angle
+    { X = o.X
+      Y = o.Y * c + o.Z * s
+      Z = o.Z * c - o.Y * s }
+
+/// Apply a rotation represented by its three column vectors to a vector.
+let private applyRotation (o: Orientation) (v: E) =
+    o.X * (x v) + o.Y * (y v) + o.Z * (z v)
+
+/// A smooth, spatially coherent vector field. Evaluating it at both endpoints
+/// keeps shared joints together while allowing the whole tree to undulate.
+let private perturbationOffset (minB: E) (treeSize: E) (time: E) (p: E) =
+    let q = (p - minB) / treeSize
+    let phase = time * f 0.8
+    vec3E
+        (sin (phase + (y q) * f 6.0 + (z q) * f 4.0)
+         * cos ((x q) * f 3.0 - phase * f 0.7))
+        ((sin (phase * f 0.9 + (x q) * f 5.0 + (z q) * f 4.0)) * f 0.35)
+        (cos (phase * f 0.8 + (x q) * f 4.0 + (y q) * f 3.0)
+         * sin ((z q) * f 5.0 + phase * f 0.6))
+
+/// Orthographic view rotation. The default yaw/pitch are zero, preserving the
+/// original 2D presentation; rotating them reveals the third dimension.
+let private viewPoint (p: E) (center: E) (yaw: E) (pitch: E) =
+    let d = p - center
+    let cy = cos yaw
+    let sy = sin yaw
+    let cp = cos pitch
+    let sp = sin pitch
+    let x1 = cy * (x d) - sy * (z d)
+    let z1 = sy * (x d) + cy * (z d)
+    let y1 = y d
+    let y2 = cp * y1 - sp * z1
+    let z2 = sp * y1 + cp * z1
+    vec3E x1 y2 z2
 
 // ------------------------------------------------------------------
-// build: grammar expansion (bufA/bufB ping-pong) then the turtle pass
+// Build: interpret uploaded symbols with a 3D turtle.
 // ------------------------------------------------------------------
 
 let buildLSystemBuild () : CModule =
     let m = Shader("lsystem_build")
-
     let boundsTy = boundsType m
-    let stackTy =
-        m.Struct("StackEntry",
-            [ CType.f32, "px"; CType.f32, "py"; CType.f32, "angle"
-              CType.i32, "parent"; CType.f32, "parentAngle"; CType.f32, "depth" ])
+    let stackTy = stackType m
     let segTy = segmentType m
 
-    // Registration order follows the metadata bindings: bounds, bufA, bufB,
-    // meta, segments, stack (the layout sorts by name, which is that order).
     let bounds = m.StorageRW("bounds", boundsTy)
     let bufA = m.StorageRW("bufA", CType.u32)
-    let bufB = m.StorageRW("bufB", CType.u32)
     let meta = m.StorageRW("meta", CType.u32)
     let segments = m.StorageRW("segments", segTy)
     let stack = m.StorageRW("stack", stackTy)
 
     let angle = m.Uniform("angle", CType.f32)
-    let depth = m.Uniform("depth", CType.f32)
+    let threeD = m.Uniform("threeD", CType.f32)
 
     m.Compute("cs_main", 1, 1, 1, fun () ->
-        // --- grammar expansion -----------------------------------------
-        m.Add(storagePut bufA (i 0) (u 88u))
-        let len = m.Declare("len", i 1)
-        let last = m.Declare("last", toI32 depth - i 1)
-        let outLen = m.Declare("outLen", i 0)
-
-        // one emit+advance per produced symbol
-        let emit (sym : E) : CStatement list =
-            [ storagePut bufB outLen sym; m.Assign(outLen, outLen + i 1) ]
-
-        // X -> F+[[X]-X]-F[-FX]+X
-        let xRule =
-            [ sF; sPlus; sOpen; sOpen; sX; sClose; sMinus; sX; sClose; sMinus
-              sF; sOpen; sMinus; sF; sX; sClose; sPlus; sX ]
-            |> List.collect emit
-
-        m.Add(m.ForVar("g", i 0, last, fun _ ->
-            m.Seq [
-                m.Assign(outLen, i 0)
-                m.ForVar("i", i 0, len - i 1, fun iv ->
-                    let s = storageAt bufA iv
-                    m.If(eq s sF,
-                        m.Seq(emit sF @ emit sF),
-                        m.If(eq s sX,
-                            m.Seq xRule,
-                            m.Seq(emit s))))
-                m.Assign(len, outLen)
-                m.ForVar("i1", i 0, len - i 1, fun iv ->
-                    storagePut bufA iv (storageAt bufB iv))
-            ]))
-
-        // --- turtle pass ------------------------------------------------
+        // The host writes the expanded symbol count before this pass. The
+        // same meta slot is replaced with the segment count for animate.
+        let len = m.Declare("len", toI32 (storageAt meta (i 0)))
+        let p = m.Declare("p", vec3E (f 0.0) (f startY) (f 0.0))
         let minusAngle = m.Declare("minusAngle", angle * f minusFactor)
-        let px = m.Declare("px", f 0.0)
-        let py = m.Declare("py", f startY)
-        let ang = m.Declare("ang", f startAngle + minusAngle)
+        let plusAngle = m.Declare("plusAngle", angle * f plusFactor)
+        let c0 = cos minusAngle
+        let s0 = sin minusAngle
+        let ox = m.Declare("ox", vec3E c0 s0 (f 0.0))
+        let oy = m.Declare("oy", vec3E (f 0.0 - s0) c0 (f 0.0))
+        let oz = m.Declare("oz", vec3E (f 0.0) (f 0.0) (f 1.0))
         let parent = m.Declare("parent", i -1)
-        let parentAngle = m.Declare("parentAngle", f startAngle)
         let branchDepth = m.Declare("branchDepth", f 0.0)
         let sp = m.Declare("sp", i 0)
         let segCount = m.Declare("segCount", i 0)
@@ -124,79 +167,105 @@ let buildLSystemBuild () : CModule =
         let maxX = m.Declare("maxX", f 0.0)
         let minY = m.Declare("minY", f startY)
         let maxY = m.Declare("maxY", f startY)
-
+        let minZ = m.Declare("minZ", f 0.0)
+        let maxZ = m.Declare("maxZ", f 0.0)
         let segStep = f segLen
 
-        let track = fun (lo : E) (hi : E) (v : E) ->
-            [ m.If(lt v lo, m.Assign(lo, v), m.Nop)
-              m.If(gt v hi, m.Assign(hi, v), m.Nop) ]
+        let current = { X = ox; Y = oy; Z = oz }
+        // WGSL assignments are sequential; stage every rotated column before
+        // updating the frame so later expressions read the original vectors.
+        let nextX = m.Declare("nextX", identityOrientation.X)
+        let nextY = m.Declare("nextY", identityOrientation.Y)
+        let nextZ = m.Declare("nextZ", identityOrientation.Z)
+        let assignOrientation (next: Orientation) =
+            m.Seq [
+                m.Assign(nextX, next.X)
+                m.Assign(nextY, next.Y)
+                m.Assign(nextZ, next.Z)
+                m.Assign(ox, nextX)
+                m.Assign(oy, nextY)
+                m.Assign(oz, nextZ)
+            ]
+
+        let track lo hi value =
+            [ m.If(lt value lo, m.Assign(lo, value), m.Nop)
+              m.If(gt value hi, m.Assign(hi, value), m.Nop) ]
+
+        let trackPoint (point: E) =
+            track minX maxX (x point) @ track minY maxY (y point) @ track minZ maxZ (z point)
 
         m.Add(m.ForVar("i2", i 0, len - i 1, fun iv ->
-            let s1 = storageAt bufA iv
-            let nx = px + cos ang * segStep
-            let ny = py + sin ang * segStep
-            m.Seq [
-                m.If(eq s1 sF,
-                    m.Seq [
-                        m.If(lt segCount (i 32768),
-                            m.Seq [
-                                let chain =
-                                    condE (ge parent (i 0))
-                                        (field "chain" (storageAt segments parent) + i 1) (i 1)
-                                storagePut segments segCount
-                                    (ctor segTy [ px; py; nx; ny; parent; ang - parentAngle
-                                                  segStep; branchDepth; toF32 segCount; chain ])
-                                m.Seq(track minX maxX px @ track minY maxY py
-                                      @ track minX maxX nx @ track minY maxY ny)
-                                m.Assign(parent, segCount)
-                                m.Assign(segCount, segCount + i 1)
-                            ],
-                            m.Nop)
-                        m.Assign(px, nx)
-                        m.Assign(py, ny)
-                        m.Assign(parentAngle, ang)
-                    ],
-                    m.If(eq s1 sPlus,
-                        m.Assign(ang, ang - (angle * f plusFactor)),
-                        m.If(eq s1 sMinus,
-                            m.Assign(ang, ang + minusAngle),
-                            m.If(eq s1 sOpen,
-                                m.If(lt sp (i 256),
-                                    m.Seq [
-                                        storagePut stack sp
-                                            (ctor stackTy [ px; py; ang; parent; parentAngle; branchDepth ])
-                                        m.Assign(sp, sp + i 1)
-                                        m.Assign(branchDepth, branchDepth + f 1.0)
-                                    ],
-                                    m.Nop),
-                                m.If(eq s1 sClose,
-                                    m.If(gt sp (i 0),
-                                        m.Seq [
-                                            m.Assign(sp, sp - i 1)
-                                            m.Assign(px, field "px" (storageAt stack sp))
-                                            m.Assign(py, field "py" (storageAt stack sp))
-                                            m.Assign(ang, field "angle" (storageAt stack sp))
-                                            m.Assign(parent, field "parent" (storageAt stack sp))
-                                            m.Assign(parentAngle, field "parentAngle" (storageAt stack sp))
-                                            m.Assign(branchDepth, field "depth" (storageAt stack sp))
-                                        ],
-                                        m.Nop),
-                                    m.Nop)))))
-            ]))
+            let symbol = storageAt bufA iv
+            let next = p + oy * segStep
+            let drawAction =
+                m.Seq [
+                    m.If(lt segCount (i 32768),
+                        m.Seq [
+                            let chain =
+                                condE (ge parent (i 0))
+                                    (field "chain" (storageAt segments parent) + i 1) (i 1)
+                            storagePut segments segCount
+                                (ctor segTy
+                                    (orientationFields current
+                                     @ [ parent; segStep; branchDepth; toF32 segCount; chain ]))
+                            m.Seq(trackPoint p @ trackPoint next)
+                            m.Assign(parent, segCount)
+                            m.Assign(segCount, segCount + i 1)
+                        ],
+                        m.Nop)
+                    m.Assign(p, next)
+                ]
+            let pushAction =
+                m.Seq [
+                    m.If(lt sp (i 256),
+                        m.Seq [
+                            storagePut stack sp
+                                (ctor stackTy
+                                    ([ x p; y p; z p ] @ orientationFields current @ [ parent; branchDepth ]))
+                            m.Assign(sp, sp + i 1)
+                            m.Assign(branchDepth, branchDepth + f 1.0)
+                        ],
+                        m.Nop)
+                    m.If(gt threeD (f 0.5),
+                        assignOrientation (rotateX current (angle * f 0.5)), m.Nop)
+                ]
+            let popAction =
+                let saved = storageAt stack sp
+                m.Seq [
+                    m.Assign(sp, sp - i 1)
+                    m.Assign(p, vec3E (field "px" saved) (field "py" saved) (field "pz" saved))
+                    assignOrientation (orientationOf saved)
+                    m.Assign(parent, field "parent" saved)
+                    m.Assign(branchDepth, field "depth" saved)
+                ]
+            let actions =
+                [ sF, drawAction
+                  sPlus, assignOrientation (rotateZ current (f 0.0 - plusAngle))
+                  sMinus, assignOrientation (rotateZ current minusAngle)
+                  sAmp, assignOrientation (rotateY current angle)
+                  sCircumflex, assignOrientation (rotateY current (f 0.0 - angle))
+                  sBackslash, assignOrientation (rotateX current angle)
+                  sSlash, assignOrientation (rotateX current (f 0.0 - angle))
+                  sOpen, pushAction
+                  sClose, m.If(gt sp (i 0), popAction, m.Nop) ]
+            let rec select (cases: (E * CStatement) list) : CStatement =
+                match cases with
+                | [] -> m.Nop
+                | (code, action) :: rest -> m.If(eq symbol code, action, select rest)
+            select actions))
 
         m.Add(storagePut meta (i 0) (toU32 segCount))
-        m.Add(storagePut bounds (i 0) (ctor boundsTy [ minX; maxX; minY; maxY ]))
+        m.Add(storagePut bounds (i 0)
+            (ctor boundsTy [ minX; maxX; minY; maxY; minZ; maxZ ]))
     )
-
     m.Build()
 
 // ------------------------------------------------------------------
-// animate: per-segment chain walk (2x2 matrix + translation) and wind
+// Animate: compose 3D parent transforms and apply coherent perturbation.
 // ------------------------------------------------------------------
 
 let buildLSystemAnimate () : CModule =
     let m = Shader("lsystem_animate")
-
     let boundsTy = boundsType m
     let animTy = animSegmentType m
     let segTy = segmentType m
@@ -209,125 +278,145 @@ let buildLSystemAnimate () : CModule =
     let growth = m.Uniform("growth", CType.f32)
     let time = m.Uniform("time", CType.f32)
     let wind = m.Uniform("wind", CType.f32)
+    let perturbation = m.Uniform("perturbation", CType.f32)
 
     m.Compute("cs_main", 64, 1, 1, fun () ->
         let idx = m.Declare("i", toI32 (x globalInvocationId))
         let count = m.Declare("count", toI32 (storageAt meta (i 0)))
-        // seg/b are read unconditionally at entry scope; the results are only
-        // used inside the count guard (the host reads them inside it, same
-        // values whenever the guard holds).
         let seg = m.Declare("seg", storageAt segments idx)
         let b = m.Declare("b", storageAt bounds (i 0))
-
         let j = m.Declare("j", idx)
-        let m01 = m.Declare("m01", f 0.0)
-        let m11 = m.Declare("m11", f 1.0)
-        let tx = m.Declare("tx", f 0.0)
-        let ty = m.Declare("ty", f 0.0)
-        // staging vars: the new components all depend on the old ones, so
-        // compute into temporaries before assigning back (mirrors the host's
-        // n01/n11/ntx/nty locals)
-        let m01n = m.Declare("m01n", f 0.0)
-        let m11n = m.Declare("m11n", f 0.0)
-        let txn = m.Declare("txn", f 0.0)
-        let typ = m.Declare("typ", f 0.0)
+        let mx = m.Declare("mx", identityOrientation.X)
+        let my = m.Declare("my", identityOrientation.Y)
+        let mz = m.Declare("mz", identityOrientation.Z)
+        let t = m.Declare("t", vec3E (f 0.0) (f 0.0) (f 0.0))
 
         m.Add(
             m.If(lt idx count,
                 m.Seq [
-                    // walk the parent chain, accumulating rotation and offset
                     m.ForVar("k", i 0, field "chain" seg - i 1, fun _ ->
                         m.If(ge j (i 0),
                             m.Seq [
                                 let s = storageAt segments j
-                                let p = storageAt segments (field "parent" s)
+                                let parentIndex = field "parent" s
+                                let safeParent = condE (ge parentIndex (i 0)) parentIndex (i 0)
+                                let p = storageAt segments safeParent
                                 let parentLength =
-                                    condE (ge (field "parent" s) (i 0))
+                                    condE (ge parentIndex (i 0))
                                         (field "length" p
                                          * clamp (f 0.0) (f 1.0)
                                              (growth * toF32 count - field "order" p))
                                         (f 0.0)
-                                let c = cos (field "restAngle" s)
-                                let sn = sin (field "restAngle" s)
-                                // read the old values before assigning: the
-                                // new components all depend on the old ones
-                                let n01 = c * m01 - sn * m11
-                                let n11 = sn * m01 + c * m11
-                                let ntx = c * tx - sn * ty
-                                let nty = (sn * tx + c * ty) + parentLength
+                                let current = orientationOf s
+                                let parentOrientation = orientationOf p
+                                let parentOrIdentity =
+                                    { X = condE (ge parentIndex (i 0)) parentOrientation.X identityOrientation.X
+                                      Y = condE (ge parentIndex (i 0)) parentOrientation.Y identityOrientation.Y
+                                      Z = condE (ge parentIndex (i 0)) parentOrientation.Z identityOrientation.Z }
+                                // L = transpose(parentWorld) * currentWorld.
+                                let lx =
+                                    vec3E (dot parentOrIdentity.X current.X)
+                                          (dot parentOrIdentity.Y current.X)
+                                          (dot parentOrIdentity.Z current.X)
+                                let ly =
+                                    vec3E (dot parentOrIdentity.X current.Y)
+                                          (dot parentOrIdentity.Y current.Y)
+                                          (dot parentOrIdentity.Z current.Y)
+                                let lz =
+                                    vec3E (dot parentOrIdentity.X current.Z)
+                                          (dot parentOrIdentity.Y current.Z)
+                                          (dot parentOrIdentity.Z current.Z)
+                                let rotation = { X = lx; Y = ly; Z = lz }
                                 m.Seq [
-                                    m.Assign(m01n, n01)
-                                    m.Assign(m11n, n11)
-                                    m.Assign(txn, ntx)
-                                    m.Assign(typ, nty)
-                                    m.Assign(m01, m01n)
-                                    m.Assign(m11, m11n)
-                                    m.Assign(tx, txn)
-                                    m.Assign(ty, typ)
-                                    m.Assign(j, field "parent" s)
+                                    m.Assign(mx, applyRotation rotation mx)
+                                    m.Assign(my, applyRotation rotation my)
+                                    m.Assign(mz, applyRotation rotation mz)
+                                    m.Assign(t, applyRotation rotation t + vec3E (f 0.0) parentLength (f 0.0))
+                                    m.Assign(j, parentIndex)
                                 ]
                             ],
                             m.Nop))
 
                     let grow =
                         clamp (f 0.0) (f 1.0) (growth * toF32 count - field "order" seg)
-                    // host: ay0 = ty - 0.95 (startY already carries the sign)
-                    let ay0 = ty + f startY
-                    let by0 = (ty + f startY) + (m11 * field "length" seg) * grow
-                    let treeHeight = maxE (f 0.001) (field "maxY" b - field "minY" b)
-                    let windAmt = ((wind * f 0.05) * treeHeight) * sin (time * f 1.1)
-                    let hfA = clamp (f 0.0) (f 1.0) ((ay0 - field "minY" b) / treeHeight)
-                    let hfB = clamp (f 0.0) (f 1.0) ((by0 - field "minY" b) / treeHeight)
+                    let origin = vec3E (f 0.0) (f startY) (f 0.0)
+                    let a0 = t + origin
+                    let b0 = a0 + my * (field "length" seg * grow)
+                    let minB = vec3E (field "minX" b) (field "minY" b) (field "minZ" b)
+                    let treeSize =
+                        maxE (f 0.001)
+                            (maxE (maxE (field "maxX" b - field "minX" b)
+                                        (field "maxY" b - field "minY" b))
+                                  (field "maxZ" b - field "minZ" b))
+                    let windAmt = ((wind * f 0.05) * treeSize) * sin (time * f 1.1)
+                    let hfA = clamp (f 0.0) (f 1.0) ((y a0 - field "minY" b) / treeSize)
+                    let hfB = clamp (f 0.0) (f 1.0) ((y b0 - field "minY" b) / treeSize)
+                    let perturbAmt = perturbation * f 0.035 * treeSize
+                    let offsetA =
+                        perturbationOffset minB treeSize time a0 * perturbAmt
+                        + vec3E (windAmt * hfA * hfA) (f 0.0) (f 0.0)
+                    let offsetB =
+                        perturbationOffset minB treeSize time b0 * perturbAmt
+                        + vec3E (windAmt * hfB * hfB) (f 0.0) (f 0.0)
+                    let a = a0 + offsetA
+                    let bPoint = b0 + offsetB
 
                     storagePut animated idx
-                        (ctor animTy [ tx + ((windAmt * hfA) * hfA); ay0
-                                       tx + ((m01 * field "length" seg) * grow) + ((windAmt * hfB) * hfB)
-                                       by0; field "depth" seg; field "order" seg ])
+                        (ctor animTy
+                            [ x a; y a; z a; x bPoint; y bPoint; z bPoint
+                              field "depth" seg; field "order" seg ])
                 ],
-                // out-of-range instances collapse to an order-1e9 degenerate
-                // quad, exactly like the host
+                // Out-of-range instances collapse to a degenerate quad.
                 m.Seq [
                     storagePut animated idx
-                        (ctor animTy [ f 0.0; f 0.0; f 0.0; f 0.0; f 0.0; f 1000000000.0 ])
+                        (ctor animTy
+                            [ f 0.0; f 0.0; f 0.0; f 0.0
+                              f 0.0; f 0.0; f 0.0; f 1000000000.0 ])
                 ]))
     )
-
     m.Build()
 
 // ------------------------------------------------------------------
-// render: one instanced quad per animated segment, bounds-fitted
+// Render: project 3D endpoints and draw one instanced quad per segment.
 // ------------------------------------------------------------------
 
 let buildLSystem () : CModule =
     let m = Shader("lsystem")
-
     let boundsTy = boundsType m
     let animTy = animSegmentType m
-
     let animated = m.Storage("animated", animTy)
     let bounds = m.Storage("bounds", boundsTy)
 
     let maxDepth = m.Uniform("maxDepth", CType.f32)
     let zoom = m.Uniform("zoom", CType.f32)
+    let yaw = m.Uniform("yaw", CType.f32)
+    let pitch = m.Uniform("pitch", CType.f32)
+    let panX = m.Uniform("panX", CType.f32)
+    let panY = m.Uniform("panY", CType.f32)
 
     m.Entry("vs_main", fun () ->
         let corner = m.Input("Corner", CType.vec2)
         let instId = m.Input("InstanceId", CType.u32)
-
         let seg = m.Declare("seg", storageAt animated (toI32 instId))
         let b = m.Declare("b", storageAt bounds (i 0))
-        let centerX = m.Declare("centerX", f 0.5 * (field "minX" b + field "maxX" b))
-        let centerY = m.Declare("centerY", f 0.5 * (field "minY" b + field "maxY" b))
-        let scale =
-            m.Declare("scale",
-                (f 1.9
-                 / maxE (f 0.001)
-                     (maxE (field "maxX" b - field "minX" b) (field "maxY" b - field "minY" b)))
-                * zoom)
-        let ax = m.Declare("ax", (field "ax" seg - centerX) * scale)
-        let ay = m.Declare("ay", (field "ay" seg - centerY) * scale)
-        let dx = m.Declare("dx", ((field "bx" seg - centerX) * scale) - ax)
-        let dy = m.Declare("dy", ((field "by" seg - centerY) * scale) - ay)
+        let center =
+            vec3E
+                (f 0.5 * (field "minX" b + field "maxX" b))
+                (f 0.5 * (field "minY" b + field "maxY" b))
+                (f 0.5 * (field "minZ" b + field "maxZ" b))
+        let extent =
+            maxE (maxE (field "maxX" b - field "minX" b)
+                        (field "maxY" b - field "minY" b))
+                  (field "maxZ" b - field "minZ" b)
+        let scale = (f 1.9 / maxE (f 0.001) extent) * zoom
+        let a = vec3E (field "ax" seg) (field "ay" seg) (field "az" seg)
+        let bPoint = vec3E (field "bx" seg) (field "by" seg) (field "bz" seg)
+        let av = viewPoint a center yaw pitch
+        let bv = viewPoint bPoint center yaw pitch
+        let ax = m.Declare("ax", x av * scale)
+        let ay = m.Declare("ay", y av * scale)
+        let dx = m.Declare("dx", (x bv * scale) - ax)
+        let dy = m.Declare("dy", (y bv * scale) - ay)
         let len = m.Declare("len", sqrt (dx * dx + dy * dy))
         let inv = m.Declare("inv", condE (gt len (f 0.000001)) (f 1.0 / len) (f 0.0))
         let dirX = m.Declare("dirX", dx * inv)
@@ -345,14 +434,12 @@ let buildLSystem () : CModule =
                 (vec3E (f 0.82) (f 0.9) (f 0.62)))
         m.WriteOut("Positions", CType.vec4,
             vec4E
-                (ax + (dirX * (x corner * len)) + ((-dirY) * (y corner * w)))
-                (ay + (dirY * (x corner * len)) + (dirX * (y corner * w)))
+                (ax + panX + (dirX * (x corner * len)) + ((-dirY) * (y corner * w)))
+                (ay + panY + (dirY * (x corner * len)) + (dirX * (y corner * w)))
                 (f 0.0) (f 1.0))
     )
 
     m.Entry("fs_main", fun () ->
         let c = m.Input("Color", CType.vec3)
-        m.WriteOut("Colors", CType.vec4, vec4E (x c) (y c) (z c) (f 1.0))
-    )
-
+        m.WriteOut("Colors", CType.vec4, vec4E (x c) (y c) (z c) (f 1.0)))
     m.Build()

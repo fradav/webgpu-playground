@@ -244,6 +244,18 @@ let bindBuffer (binding: float) (buffer: GPUBuffer) =
     e.resource <- U6.Case4 buffer
     e
 
+let bindTexture (binding: float) (view: GPUTextureView) =
+    let e = createEmpty<GPUBindGroupEntry>
+    e.binding <- binding
+    e.resource <- U6.Case3 view
+    e
+
+let bindSampler (binding: float) (sampler: GPUSampler) =
+    let e = createEmpty<GPUBindGroupEntry>
+    e.binding <- binding
+    e.resource <- U6.Case1 sampler
+    e
+
 // ---------------------------------------------------------------------------
 // Init
 // ---------------------------------------------------------------------------
@@ -278,7 +290,6 @@ let init () = task {
             canvas.height <- int (float canvas.clientHeight * dpr)
 
         resize ()
-        window.addEventListener("resize", fun (_: Event) -> resize ()) |> ignore
 
         // Assemble the Fable DSL modules and keep their reflection metadata.
         let mkModule (label : string) (code : string) =
@@ -292,9 +303,11 @@ let init () = task {
         let buildShader = assemble StarryBuild.buildStarryBuild
         let backgroundShader = assemble StarryBackground.buildStarryBackground
         let starShader = assemble StarryStars.buildStarryStars
+        let presentShader = assemble StarryPresent.buildStarryPresent
         let buildModule = mkModule "starry-build" buildShader.code
         let backgroundModule = mkModule "starry-background" backgroundShader.code
         let starModule = mkModule "starry-stars" starShader.code
+        let presentModule = mkModule "starry-present" presentShader.code
 
         // -- buffers ----------------------------------------------------------
         let starBytes = float (maxStarCount * starStride * 4)
@@ -312,10 +325,12 @@ let init () = task {
         let genData, genBuf = makeUniformBuffer "starry-generate" buildShader
         let starData, starParamsBuf = makeUniformBuffer "starry-star-params" starShader
         let bgData, bgParamsBuf = makeUniformBuffer "starry-bg-params" backgroundShader
+        let presentData, presentParamsBuf = makeUniformBuffer "starry-present-params" presentShader
 
         let genFields = fieldsOf "Uniforms" buildShader
         let starFields = fieldsOf "Uniforms" starShader
         let bgFields = fieldsOf "Uniforms" backgroundShader
+        let presentFields = fieldsOf "Uniforms" presentShader
 
         // -- pipelines --------------------------------------------------------
         let mkCompute (label : string) (mod' : GPUShaderModule) (entry : string) =
@@ -347,7 +362,8 @@ let init () = task {
             bs
 
         let mkRender (label : string) (mod' : GPUShaderModule) (vsEntry : string) (fsEntry : string)
-                     (quad: bool) (topology: GPUPrimitiveTopology) (additive: bool) =
+                     (quad: bool) (topology: GPUPrimitiveTopology) (additive: bool)
+                     (targetFormat: GPUTextureFormat) =
             let pd = createEmpty<GPURenderPipelineDescriptor>
             pd.label <- Some label
             pd.layout <- U2.Case2 GPUAutoLayoutMode.Auto
@@ -371,7 +387,7 @@ let init () = task {
             fs.``module`` <- mod'
             fs.entryPoint <- Some fsEntry
             let target = createEmpty<GPUColorTargetState>
-            target.format <- format
+            target.format <- targetFormat
             target.blend <- Some (blendState additive)
             fs.targets <- ResizeArray [ target ]
             pd.fragment <- Some fs
@@ -381,15 +397,21 @@ let init () = task {
             pd.primitive <- Some prim
             device.createRenderPipeline pd
 
+        let hdrFormat = GPUTextureFormat.Rgba16Float
         let backgroundPipeline =
             mkRender "starry-background" backgroundModule
                 (vertexEntry backgroundShader) (fragmentEntry backgroundShader)
-                false GPUPrimitiveTopology.TriangleList false
+                false GPUPrimitiveTopology.TriangleList false hdrFormat
 
         let starPipeline =
             mkRender "starry-stars" starModule
                 (vertexEntry starShader) (fragmentEntry starShader)
-                true GPUPrimitiveTopology.TriangleStrip true
+                true GPUPrimitiveTopology.TriangleStrip true hdrFormat
+
+        let presentPipeline =
+            mkRender "starry-present" presentModule
+                (vertexEntry presentShader) (fragmentEntry presentShader)
+                false GPUPrimitiveTopology.TriangleList false format
 
         // -- one quad per star (triangle strip) -------------------------------
         let quad = [| -1.0f; -1.0f; 1.0f; -1.0f; -1.0f; 1.0f; 1.0f; 1.0f |]
@@ -420,6 +442,49 @@ let init () = task {
                 uniformBinding "Uniforms" starShader, starParamsBuf
                 storageBinding "stars" starShader, starsBuf
             ]
+
+        // -- HDR target + present bind group --------------------------------
+        let presentSampler =
+            let d = createEmpty<GPUSamplerDescriptor>
+            d.label <- Some "starry-present-sampler"
+            d.addressModeU <- Some GPUAddressMode.ClampToEdge
+            d.addressModeV <- Some GPUAddressMode.ClampToEdge
+            d.magFilter <- Some GPUFilterMode.Nearest
+            d.minFilter <- Some GPUFilterMode.Nearest
+            device.createSampler d
+
+        let mutable hdrTexture : GPUTexture option = None
+        let mutable hdrView : GPUTextureView option = None
+        let mutable presentBG : GPUBindGroup option = None
+
+        let rebuildTargets () =
+            hdrTexture |> Option.iter (fun t -> t.destroy())
+            let d = createEmpty<GPUTextureDescriptor>
+            d.label <- Some "starry-hdr"
+            d.size <- U2.Case1 [| float canvas.width; float canvas.height; 1. |]
+            d.format <- hdrFormat
+            d.usage <- GPUTextureUsage.RenderAttachment ||| GPUTextureUsage.TextureBinding
+            let texture = device.createTexture d
+            let view = texture.createView()
+            hdrTexture <- Some texture
+            hdrView <- Some view
+
+            let bg = createEmpty<GPUBindGroupDescriptor>
+            bg.label <- Some "starry-present-bg"
+            bg.layout <- presentPipeline.getBindGroupLayout (uniformGroup "Uniforms" presentShader)
+            bg.entries <- ResizeArray [
+                bindBuffer (uniformBinding "Uniforms" presentShader) presentParamsBuf
+                // The ported backend assigns the uniform buffer, texture and
+                // sampler bindings in that order: 0, 1, 2.
+                bindTexture 1. view
+                bindSampler 2. presentSampler
+            ]
+            presentBG <- Some (device.createBindGroup bg)
+
+        rebuildTargets ()
+        window.addEventListener("resize", fun (_: Event) ->
+            resize ()
+            rebuildTargets ()) |> ignore
 
         // -- control panel ----------------------------------------------------
         let guiParams = createObj []
@@ -625,7 +690,7 @@ let init () = task {
             put starData (fieldOffset "Uniforms" starShader "proj" / 4) (transpose4 proj)
             setField starData starFields "time" (float32 simTime)
             setField starData starFields "strength" (float32 strength)
-            setField starData starFields "weight" (float32 (starWeight * displayGain * exposure))
+            setField starData starFields "weight" (float32 (starWeight * displayGain))
             setField starData starFields "haloGain" (float32 halo)
             setField starData starFields "spinAngle" (float32 spinAngle)
             starData.[fieldOffset "Uniforms" starShader "pixelNdc" / 4] <- float32 (2.0 / float canvas.width)
@@ -645,6 +710,9 @@ let init () = task {
             setField bgData bgFields "spinAngle" (float32 spinAngle)
             device.queue.writeBuffer(bgParamsBuf, 0., !!bgData)
 
+            setField presentData presentFields "exposure" (float32 exposure)
+            device.queue.writeBuffer(presentParamsBuf, 0., !!presentData)
+
             let enc = device.createCommandEncoder()
 
             if needGenerate then
@@ -655,9 +723,34 @@ let init () = task {
                 cp.dispatchWorkgroups(float (starCount / 64))
                 cp.``end``()
 
-            // One pass: background, then additive stars.
+            // Render linear HDR radiance, then tone-map it into the canvas.
             do
-                let pass =
+                let hdrView, presentBG =
+                    match hdrView, presentBG with
+                    | Some view, Some bg -> view, bg
+                    | _ -> failwith "HDR target is not initialized"
+
+                let hdrPass =
+                    enc.beginRenderPass (
+                        let d = createEmpty<GPURenderPassDescriptor>
+                        let ca = createEmpty<GPURenderPassColorAttachment>
+                        ca.view <- U2.Case2 hdrView
+                        ca.clearValue <- Some (U2.Case1 [| 0.0; 0.0; 0.0; 1.0 |])
+                        ca.loadOp <- GPULoadOp.Clear
+                        ca.storeOp <- GPUStoreOp.Store
+                        d.colorAttachments <- ResizeArray [ ca ]
+                        d
+                    )
+                hdrPass.setPipeline backgroundPipeline
+                hdrPass.setBindGroup(0., Some backgroundBG)
+                hdrPass.draw 3.
+                hdrPass.setPipeline starPipeline
+                hdrPass.setVertexBuffer(0., Some quadBuf)
+                hdrPass.setBindGroup(0., Some starBG)
+                hdrPass.draw(4., float starCount)
+                hdrPass.``end``()
+
+                let presentPass =
                     enc.beginRenderPass (
                         let d = createEmpty<GPURenderPassDescriptor>
                         let ca = createEmpty<GPURenderPassColorAttachment>
@@ -668,14 +761,10 @@ let init () = task {
                         d.colorAttachments <- ResizeArray [ ca ]
                         d
                     )
-                pass.setPipeline backgroundPipeline
-                pass.setBindGroup(0., Some backgroundBG)
-                pass.draw 3.
-                pass.setPipeline starPipeline
-                pass.setVertexBuffer(0., Some quadBuf)
-                pass.setBindGroup(0., Some starBG)
-                pass.draw(4., float starCount)
-                pass.``end``()
+                presentPass.setPipeline presentPipeline
+                presentPass.setBindGroup(0., Some presentBG)
+                presentPass.draw 3.
+                presentPass.``end``()
 
             device.queue.submit (ResizeArray [ enc.finish() ])
             frames <- frames + 1

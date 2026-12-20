@@ -171,14 +171,10 @@ let buildStarryStars () : CModule =
 
         let rad = m.Declare("rad", color * (core + halo + spikeAmp * cross'))
 
-        // Tone-map before the additive blend: otherwise a bright star
-        // saturates every pixel of its quad and reads as a white square.
+        // Keep radiance linear here. The present pass tone-maps the accumulated
+        // background + star buffer once, after additive blending.
         m.WriteOut("Colors", CType.vec4,
-            vec4E
-                (f 1.0 - exp (neg (x rad)))
-                (f 1.0 - exp (neg (y rad)))
-                (f 1.0 - exp (neg (z rad)))
-                (f 1.0))
+            vec4E (x rad) (y rad) (z rad) (f 1.0))
     )
 
     m.Build()

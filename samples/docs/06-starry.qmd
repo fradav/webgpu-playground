@@ -2,7 +2,7 @@
 title: "6. Starry night — a fractal sky after Nottale"
 ---
 
-Page: [`samples/starry.html`](samples/starry.html) · Source: [`samples/StarryDemo.fs`](samples/StarryDemo.fs) · Shaders: [`samples/shaders/StarryBuild.fs`](samples/shaders/StarryBuild.fs), [`samples/shaders/StarryBackground.fs`](samples/shaders/StarryBackground.fs), [`samples/shaders/StarryStars.fs`](samples/shaders/StarryStars.fs)
+Page: [`samples/starry.html`](samples/starry.html) · Source: [`samples/StarryDemo.fs`](samples/StarryDemo.fs) · Shaders: [`samples/shaders/StarryBuild.fs`](samples/shaders/StarryBuild.fs), [`samples/shaders/StarryBackground.fs`](samples/shaders/StarryBackground.fs), [`samples/shaders/StarryStars.fs`](samples/shaders/StarryStars.fs), [`samples/shaders/StarryPresent.fs`](samples/shaders/StarryPresent.fs)
 
 ![a fixed sky of fractal stars](img/starry.png)
 
@@ -10,9 +10,11 @@ This demo renders a real-time sky from Laurent Nottale's scale-relativity theory
 
 The GUI exposes the fractal dimension `D`, the lower scale `r₀`, the upper scale `r₁`, the horizon and the harmonic amplitude. Each change resamples the distribution. The HUD shows the resulting **Olbers integral** and the sky's regime.
 
-The demo builds ordinary F# with `Wgsl.Dsl` (`samples/shaders/StarryBuild.fs`, `samples/shaders/StarryBackground.fs` and `samples/shaders/StarryStars.fs`). `Wgsl.Backend.Assemble.assemble` assembles WGSL in the browser. The star generator is a compute shader, and the sky and star passes are vertex/fragment pipelines.
+The demo builds ordinary F# with `Wgsl.Dsl` (`samples/shaders/StarryBuild.fs`, `samples/shaders/StarryBackground.fs`, `samples/shaders/StarryStars.fs` and `samples/shaders/StarryPresent.fs`). `Wgsl.Backend.Assemble.assemble` assembles WGSL in the browser. The star generator is a compute shader, the sky and star passes are vertex/fragment pipelines, and a fullscreen present pass tone-maps the result.
 
 `StarryDemo.fs` retains each returned `WGSLShader`; `samples/ShaderMetadata.fs` reads entry points, uniform layouts and storage bindings from `iface`. The old `tools/ShaderGen` and `samples/generated` modules are optional legacy artifacts.
+
+The sky and stars are accumulated as linear radiance in an `rgba16float` texture, so additive highlights can exceed 1.0 instead of being clamped by the canvas. `StarryPresent.fs` samples that texture, applies the GUI exposure, tone-maps with `1 - exp(-x)` and gamma, and writes the canvas. The HDR target and its bind group are recreated when the canvas is resized.
 
 ---
 
@@ -190,7 +192,7 @@ Four details shape the look:
 - The core is **sub-pixel** for every star (σ ≈ 0.30–0.39 device pixels). No star grows into a resolved disk. The quad half-width is `max 4 (3.5σ, 3σ_halo, 3σ_outer, 3L_spike)`; this keeps the widest wing from clipping into a visible square edge.
 - The inner halo carries 0.03–0.4 of the core amplitude, and the outer wing carries 0.01–0.1. Their widths span 0.4–7.5 pixels. Two stars of equal brightness still get different wings from their radius class.
 - Spikes appear only above `mag ≈ 1`. Their length is 1.0–2.8 pixels, and their width grows with brightness. They form the cross of a real PSF, not a lens flare.
-- The radiance is tone-mapped **before** the additive blend: `1 - exp(-rad)`. Otherwise, the brightest nearby stars saturate every pixel of their quad and turn into white squares.
+- The fragment writes linear radiance (`rad`) without tone mapping. Additive blending therefore accumulates the background and all star contributions in HDR; the present pass applies `1 - exp(-x)` and gamma once to the final image.
 
 The pass uses additive blending (`One + One`) to sum the flux of independent stars.
 
@@ -198,15 +200,16 @@ The pass uses additive blending (`One + One`) to sum the flux of independent sta
 
 ## 6. The host side
 
-The demo uses three uniform buffers and one storage buffer:
+The demo uses four uniform buffers and one storage buffer:
 
 | Pass | Uniform | Storage |
 |------|---------|---------|
 | `starry-generate` | `Uniforms` @ 0 (`count`, `dimension`, `harmonic`, `logLambda`, `rMax`, `rMin`) | `stars` @ 1 (`read_write`) |
 | `starry-background` | `Uniforms` @ 0 (`aspect`, `flux`, `invView`, `spinAngle`, `strength`, `tanHalfFov`, `time`) | — |
 | `starry-stars` | `Uniforms` @ 0 (`haloGain`, `pixelNdc`, `proj`, `spinAngle`, `strength`, `time`, `view`, `weight`) | `stars` @ 1 (`read`) |
+| `starry-present` | `Uniforms` @ 0 (`exposure`) | — |
 
-The host dispatches the generator whenever a distribution parameter changes. The render pass runs every frame.
+The present pass also binds the HDR texture at @ 1 and its sampler at @ 2. The host dispatches the generator whenever a distribution parameter changes. The HDR render pass and the present pass run every frame.
 
 **Matrix convention.** The F# helpers build column-major matrices, as in the other demos. The browser assembler emits `vec4 * mat` row-vector multiplication, so the host uploads the transpose:
 
@@ -228,5 +231,5 @@ For the background, the situation is the mirror image. The shader computes `vdir
 - **Sky rotation (°/s)**: controls the sidereal turn about the pole. Set it to 0 to freeze the sky. The default 0.25 is about 60× the real sidereal rate and produces one turn in ~24 min. Set it to 2 for a time-lapse.
 - **Turbulence (K41)**: starts at 0, with a sky of fixed stars. Raise it to 1.2 for Van Gogh arcs. The motion is a time-lapse at roughly `1 s ≈ 10⁶ yr`, as shown in the HUD. A swirl therefore takes tens of millions of years of simulated time.
 - **Auto orbit**: controls the camera yaw drift, independently of the turbulence clock. Set it to 0 to watch the swirl alone.
-- **Exposure**: tone-maps the star radiance per fragment. It is a display gain, not a change to the distribution.
+- **Exposure**: applies display gain in the final present pass, after HDR accumulation and before tone mapping. It does not change the distribution.
 - **Drag / wheel / arrows**: look around and change the field of view. `space` pauses the turbulence, and `R` resets the camera.

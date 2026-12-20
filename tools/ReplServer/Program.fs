@@ -5,6 +5,7 @@
 // app (_site/samples/js, built by the Fable target), and the user shader's
 // compiled output (repl/out). The API routes are:
 //   GET  /api/source   -> the current repl/ReplShader.fs text
+//   GET  /api/prompt   -> repl/ai-prompt.json (the LLM system/user prompts)
 //   POST /api/compile  -> body replaces repl/ReplShader.fs, `dotnet fable`
 //                         recompiles repl/Repl.fsproj into repl/out, and the
 //                         reply is { ok, version, unchanged, log }.
@@ -204,6 +205,12 @@ let private handle (req : HttpListenerRequest) (resp : HttpListenerResponse) =
                 redirect "/samples/repl.html" resp
         | "GET", "/api/source" ->
             respondText 200 "text/plain; charset=utf-8" (File.ReadAllText(shaderSource ())) resp
+        | "GET", "/api/prompt" ->
+            let p = Path.Combine(repoRoot, "repl", "ai-prompt.json")
+            if File.Exists p then
+                respondText 200 "application/json; charset=utf-8" (File.ReadAllText p) resp
+            else
+                respondText 404 "text/plain; charset=utf-8" "missing repl/ai-prompt.json" resp
         | "POST", "/api/compile" ->
             use body = new StreamReader(req.InputStream, req.ContentEncoding)
             let source = body.ReadToEnd()
@@ -216,6 +223,10 @@ let private handle (req : HttpListenerRequest) (resp : HttpListenerResponse) =
             serveFile (replOutDir ()) (u.Substring 5) resp
         | "GET", _ when u.StartsWith("/vendor/", StringComparison.Ordinal) ->
             serveFile (Path.Combine(sourceSiteDir (), "vendor")) (u.Substring 8) resp
+        // Optional local model cache for the in-browser LLM (.models/<repo>/...),
+        // populated out of band; 404 makes Transformers.js fall back to Hugging Face.
+        | "GET", _ when u.StartsWith("/models/", StringComparison.Ordinal) ->
+            serveFile (Path.Combine(repoRoot, ".models")) (u.Substring 8) resp
         | "GET", _ ->
             serveStatic (u.Substring 1) resp
         | _ ->
@@ -249,7 +260,15 @@ let main argv =
     while not token.IsCancellationRequested do
         try
             let ctx = listener.GetContext()
-            handle ctx.Request ctx.Response
-            printfn "[repl] %s %s" ctx.Request.HttpMethod ctx.Request.Url.AbsolutePath
+            // A slow or stalled client (e.g. the browser stopping mid-download of
+            // a large ONNX data file) must not block every other request.
+            ThreadPool.QueueUserWorkItem(fun _ ->
+                try
+                    handle ctx.Request ctx.Response
+                    printfn "[repl] %s %s" ctx.Request.HttpMethod ctx.Request.Url.AbsolutePath
+                with e ->
+                    printfn "[repl] %s %s -> %s" ctx.Request.HttpMethod ctx.Request.Url.AbsolutePath e.Message
+                    try ctx.Response.Abort() with _ -> ())
+            |> ignore
         with _ when token.IsCancellationRequested -> ()
     0

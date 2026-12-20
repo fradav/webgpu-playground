@@ -17,6 +17,7 @@ let sampleProjects =
 let siteDir = Path.Combine(repoRoot, "_site")
 let sampleJsDir = Path.Combine(siteDir, "samples/js")
 let replHostProject = Path.Combine(repoRoot, "repl/ReplHost.fsproj")
+let replProject = Path.Combine(repoRoot, "repl/Repl.fsproj")
 let replServerProject = Path.Combine(repoRoot, "tools/ReplServer/ReplServer.fsproj")
 
 // Optional legacy FShade checkout used only by the explicit ShaderGen target.
@@ -52,6 +53,20 @@ let private run (exe : string) (args : string) =
             failwithf "%s %s failed with exit code %d" exe args p.ExitCode
     with :? System.ComponentModel.Win32Exception ->
         failwithf "could not start '%s'. Is it installed and on PATH?" exe
+
+/// The Transformers.js browser bundle is pinned but not committed (GitHub push
+/// protection flags a false-positive secret in the minified file). Fetch it
+/// once into samples/site/vendor/transformers/ when the build needs it.
+let private ensureTransformers () =
+    let dir = Path.Combine(repoRoot, "samples/site/vendor/transformers")
+    let file = Path.Combine(dir, "transformers.min.js")
+    if not (File.Exists file) then
+        let url = "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.min.js"
+        Trace.log (sprintf "Downloading %s" url)
+        Directory.CreateDirectory dir |> ignore
+        use http = new System.Net.Http.HttpClient()
+        let bytes = http.GetByteArrayAsync(url).GetAwaiter().GetResult()
+        File.WriteAllBytes(file, bytes)
 
 /// Copy a directory recursively, skipping .NET build artifacts.
 let rec private copyDir (src : string) (dst : string) =
@@ -94,8 +109,12 @@ Target.create "BuildRelease" (fun _ ->
     Trace.log "BuildRelease done")
 
 Target.create "Fable" (fun _ ->
+    ensureTransformers ()
     for proj in sampleProjects @ [ replHostProject ] do
         dotnet "fable" (sprintf "\"%s\" -o \"%s\"" proj sampleJsDir) |> ignore
+    // Static preview of the live repl (GitHub Pages, plain Quarto preview):
+    // the shader compiled to JS next to the page, served from ./repl/.
+    dotnet "fable" (sprintf "\"%s\" -o \"%s\"" replProject (Path.Combine(siteDir, "samples/repl"))) |> ignore
     Trace.log "Fable done")
 
 Target.create "Repl" (fun _ ->
@@ -113,6 +132,11 @@ Target.create "Docs" (fun _ ->
     Directory.CreateDirectory siteSamples |> ignore
     for f in Directory.GetFiles(Path.Combine(repoRoot, "samples/site")) do
         File.Copy(f, Path.Combine(siteSamples, Path.GetFileName f), true)
+    // Static preview sources: the editable shader and the shared LLM prompt.
+    let replStatic = Path.Combine(siteSamples, "repl")
+    Directory.CreateDirectory replStatic |> ignore
+    File.Copy(Path.Combine(repoRoot, "repl/ReplShader.fs"), Path.Combine(replStatic, "ReplShader.fs"), true)
+    File.Copy(Path.Combine(repoRoot, "repl/ai-prompt.json"), Path.Combine(siteSamples, "ai-prompt.json"), true)
     copyDir (Path.Combine(repoRoot, "samples/site/vendor")) (Path.Combine(siteSamples, "vendor"))
     copyDir (Path.Combine(repoRoot, "samples/site/assets")) (Path.Combine(siteSamples, "assets"))
     copyDir (Path.Combine(repoRoot, "samples/shaders")) (Path.Combine(siteSamples, "shaders"))
@@ -128,6 +152,8 @@ Target.create "Docs" (fun _ ->
         File.Copy(Path.Combine(repoRoot, "repl", f), Path.Combine(replSrc, f), true)
     copyDir (Path.Combine(repoRoot, "tools/ReplServer")) (Path.Combine(siteDir, "tools", "ReplServer"))
     run "quarto" "render samples/docs"
+    for licenseFile in [ "LICENSE"; "LICENSE-CC-BY-4.0" ] do
+        File.Copy(Path.Combine(repoRoot, licenseFile), Path.Combine(siteDir, licenseFile), true)
     Trace.log "Docs done")
 
 Target.create "Test" (fun _ ->

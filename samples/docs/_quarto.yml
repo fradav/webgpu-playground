@@ -14,6 +14,7 @@ website:
   title: "The demos, explained"
   page-footer:
     left: "Fable + WebGPU + Fable.Wgsl — demo documentation"
+    right: "© François-David Collin · [CC BY 4.0](LICENSE-CC-BY-4.0)"
   navbar:
     left:
       - text: "Overview"

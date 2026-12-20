@@ -14,6 +14,25 @@
                  border-bottom: 1px solid #1e3a52; color: #9fc5df; }
   #server-note[hidden] { display: none; }
   #server-note a { color: #cfe6f7; }
+  #aibar { flex: 0 0 auto; display: flex; gap: 10px; align-items: stretch;
+           padding: 8px 10px; background: #0e2537; border-bottom: 1px solid #1e3a52; }
+  #aibar[hidden] { display: none; }
+  #prompt { flex: 1 1 auto; min-width: 0; min-height: 34px; max-height: 110px;
+            resize: vertical; background: #081622; color: #d6e6f2;
+            border: 1px solid #2e6a96; border-radius: 4px; padding: 5px 8px;
+            font: inherit; }
+  #prompt::placeholder { color: #5b7f9a; }
+  #aicontrols { flex: 0 0 auto; display: flex; flex-wrap: wrap; gap: 6px;
+                align-items: center; justify-content: flex-end; max-width: 48%; }
+  #aicontrols select, #aicontrols button {
+    background: #14405e; color: #cfe6f7; border: 1px solid #2e6a96;
+    border-radius: 4px; padding: 3px 10px; font: inherit; }
+  #aicontrols button { cursor: pointer; }
+  #aicontrols button:hover:not(:disabled) { background: #1a527a; }
+  #aicontrols button:disabled { opacity: .45; cursor: default; }
+  #thinklabel { color: #7fa8c4; cursor: pointer; user-select: none; }
+  #aistatus { color: #7fa8c4; }
+  #aistatus.bad { color: #e88; }
   #wrap { display: flex; flex: 1 1 auto; min-height: 0; }
   #left { width: 46%; min-width: 380px; display: flex; flex-direction: column;
           border-right: 1px solid #1e3a52; }
@@ -37,7 +56,8 @@
   summary { padding: 6px 10px; cursor: pointer; color: #7fa8c4; }
   details pre { margin: 0; padding: 8px 12px 12px; max-height: 260px;
                 overflow: auto; color: #9cc4de; font: inherit; }
-  #right { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  #right { flex: 1; display: flex; flex-direction: column; min-width: 0; position: relative; }
+  #hud-host { position: absolute; left: 0; top: 0; z-index: 20; pointer-events: none; }
   #gpu { flex: 1; width: 100%; display: block; background: #000; }
   #errorsbox { border-top: 1px solid #1e3a52; max-height: 150px; overflow: auto;
                display: none; }
@@ -57,9 +77,24 @@
 </head>
 <body>
 <div id="server-note">
-  Static preview: compilation requires the REPL server. Start the combined preview with
-  <code>quarto preview samples/docs --no-browser --port 8896</code>,
+  Static preview: the shader is precompiled and the editor works, but compiling edits needs the REPL server.
+  Start the combined preview with <code>quarto preview samples/docs --no-browser --port 8896</code>,
   or run <code>./build.sh -t Repl</code>.
+</div>
+<div id="aibar" hidden>
+  <textarea id="prompt" rows="2" placeholder="Describe a change to the shader, e.g. “make the bands swirl faster and tint them red” — ⌘/Ctrl+Enter to generate"></textarea>
+  <div id="aicontrols">
+    <select id="model" title="In-browser VLM (Transformers.js on WebGPU; weights downloaded once from Hugging Face)">
+      <option value="ai-eval/Qwen3.5-0.8B-LoRA-ONNX" selected>Qwen3.5 0.8B LoRA (shader edits)</option>
+      <option value="onnx-community/Qwen3.5-2B-ONNX">Qwen3.5 2B</option>
+      <option value="onnx-community/Qwen3.5-0.8B-ONNX">Qwen3.5 0.8B</option>
+      <option value="onnx-community/Qwen3.5-4B-ONNX-OPT">Qwen3.5 4B</option>
+    </select>
+    <button id="generate" title="Ask the in-browser LLM to rewrite the shader, then compile and render it">Generate</button>
+    <button id="revert" title="Restore the last source that compiled and rendered">Revert</button>
+    <label id="thinklabel" title="Let Qwen3.5 reason before answering (slower; the trace shows in llm reply)"><input type="checkbox" id="thinking"/> thinking</label>
+    <span id="aistatus">llm: idle</span>
+  </div>
 </div>
 <div id="wrap">
   <div id="left">
@@ -73,35 +108,36 @@
       <summary>assembled WGSL</summary>
       <pre id="wgsl"></pre>
     </details>
+    <details id="aireply-details">
+      <summary>llm reply</summary>
+      <pre id="aireply"></pre>
+    </details>
   </div>
   <div id="right">
+    <div id="hud-host"></div>
     <canvas id="gpu"></canvas>
     <div id="errorsbox"><ul id="errors"></ul></div>
     <div id="logbox"><pre id="log"></pre></div>
   </div>
 </div>
-<script type="module" src="./ui.js?v=9"></script>
+<script type="module" src="./ui.js?v=10"></script>
 <script>
-  // A Quarto preview can serve this page, but only ReplServer implements the
-  // same-origin API used for loading and compiling the F# source.
-  fetch("/api/source").then(function (response) {
-    const contentType = response.headers.get("Content-Type") || "";
-    if (!response.ok || contentType.indexOf("text/plain") === -1) {
-      throw new Error("REPL server unavailable");
-    }
-    return response.text();
-  }).then(function () {
-    document.getElementById("server-note").hidden = true;
-    import("./js/ReplHost.js").catch(function (error) {
-      const status = document.getElementById("status");
-      status.textContent = "REPL host failed to load";
-      status.classList.add("bad");
-      console.error(error);
-    });
-  }).catch(function () {
+// The LoRA adapter was trained in non-thinking mode; keep thinking off for it.
+var modelSel = document.getElementById("model");
+var thinkBox = document.getElementById("thinking");
+modelSel.addEventListener("change", function () {
+  if (modelSel.value.indexOf("LoRA") !== -1) thinkBox.checked = false;
+});
+</script>
+<script type="module">
+  // The host probes /api/source: with the REPL server it compiles with Fable,
+  // without one (static preview, GitHub Pages) it renders the precompiled
+  // shader in ./repl/ReplShader.js and keeps the editor for reference.
+  import("./js/ReplHost.js").catch(function (error) {
     const status = document.getElementById("status");
-    status.textContent = "REPL server required";
+    status.textContent = "REPL host failed to load";
     status.classList.add("bad");
+    console.error(error);
   });
 </script>
 </body>

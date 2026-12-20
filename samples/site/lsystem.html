@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8"/>
-<title>L-system GPU — WebGPU (Fable + FShade)</title>
+<title>L-system — runtime grammar, 3D and animation</title>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 <style>
   html, body { margin: 0; height: 100%; background: #0b0e0a; overflow: hidden; }
@@ -14,11 +14,11 @@
 </head>
 <body>
 <canvas id="gpu"></canvas>
-<div id="hud">L-system expanded, interpreted and animated on the GPU · drag the sliders</div>
+<div id="hud">L-system · drag to orbit · right-drag or shift-drag to pan · wheel to zoom</div>
 <script type="importmap">
   { "imports": { "lil-gui": "./vendor/lil-gui.esm.js" } }
 </script>
-<script type="module" src="./ui.js?v=9"></script>
-<script type="module" src="./js/LSystemDemo.js?v=wgsl4"></script>
+<script type="module" src="./ui.js?v=10"></script>
+<script type="module" src="./js/LSystemDemo.js?v=wgsl6"></script>
 </body>
 </html>

@@ -1,18 +1,15 @@
 module LSystemDemo
 
-// Interactive GPU L-system tree.
+// Interactive L-system tree with runtime grammars and 3D turtle geometry.
 //
-// The CPU never builds the tree. Every frame:
-//   1. `lsystem-build` (one invocation) expands the axiom `X` with
-//      F -> FF, X -> F+[[X]-X]-F[-FX]+X and runs the turtle, writing one
-//      rest-pose segment per F into a storage buffer.
-//   2. `lsystem-animate` (one invocation per segment) walks each segment's
-//      parent chain and applies growth + wind, producing the animated geometry.
+// Fable expands the validated axiom/rules when the grammar or depth changes
+// and uploads the symbols. The GPU then:
+//   1. `lsystem-build` interprets those symbols with a 3D turtle.
+//   2. `lsystem-animate` walks each segment's parent chain and applies growth,
+//      wind and a coherent perturbation field.
 //   3. `lsystem` draws one instanced quad per segment.
 //
-// All three shaders are generated from tools/ShaderGen/LSystem.fs by
-// FShade.WGSL. The sliders only update uniforms; changing depth or angle
-// re-dispatches the build pass on the GPU.
+// The sliders and grammar controls only update uniforms or request a rebuild.
 
 open System
 open System.Threading.Tasks
@@ -41,8 +38,17 @@ let private addSlider (gui: obj) (target: obj) (prop: string) (mn: float) (mx: f
 [<Emit("$0.add($1, $2)")>]
 let private addControl (gui: obj) (target: obj) (prop: string) : obj = jsNative
 
+[<Emit("$0.add($1, $2, $3)")>]
+let private addMenu (gui: obj) (target: obj) (prop: string) (options: string[]) : obj = jsNative
+
 [<Emit("$1.name($0)")>]
 let private named (label: string) (ctrl: obj) : obj = jsNative
+
+[<Emit("$0.updateDisplay()")>]
+let private updateDisplay (ctrl: obj) : unit = jsNative
+
+[<Emit("$0.style.cursor = $1")>]
+let private setCursor (el: obj) (c: string) : unit = jsNative
 
 // requestAnimationFrame is suspended in hidden tabs
 [<Emit("$1.onChange(() => $0())")>]
@@ -89,12 +95,13 @@ let private setField (data : float32[]) (fields : (string * int) list) (name : s
 // Scene constants (must match tools/ShaderGen/LSystem.fs)
 // ---------------------------------------------------------------------------
 
-/// MaxSegments in LSystem.fs.
+/// MaxSegments in the build shader.
 let maxSegments = 32768
-/// Generous per-element strides: the WGSL structs are 40 and 24 bytes.
-let segmentStride = 64
+/// Scalar-only WGSL structs: Segment and StackEntry are 56 bytes;
+/// AnimSegment is 32 bytes and Bounds is 24 bytes.
+let segmentStride = 56
 let animStride = 32
-let stackStride = 32
+let stackStride = 56
 let maxStack = 256
 /// One u32 per symbol. Depth 7 expands to ~221k symbols; 256k is headroom.
 let symbolCapacity = 262144
@@ -153,12 +160,11 @@ let init () = task {
         // -- storage buffers -------------------------------------------------
         let storage = GPUBufferUsage.Storage ||| GPUBufferUsage.CopyDst ||| GPUBufferUsage.CopySrc
         let bufA = makeBuffer device "lsystem-symbols-a" (float symbolCapacity * 4.) storage
-        let bufB = makeBuffer device "lsystem-symbols-b" (float symbolCapacity * 4.) storage
         let metaBuf = makeBuffer device "lsystem-meta" 16. storage
         let segmentsBuf = makeBuffer device "lsystem-segments" (float (maxSegments * segmentStride)) storage
         let animatedBuf = makeBuffer device "lsystem-animated" (float (maxSegments * animStride)) storage
         let stackBuf = makeBuffer device "lsystem-stack" (float (maxStack * stackStride)) storage
-        let boundsBuf = makeBuffer device "lsystem-bounds" 32. storage
+        let boundsBuf = makeBuffer device "lsystem-bounds" 24. storage
 
         // -- uniform buffers -------------------------------------------------
         let uniformUsage = GPUBufferUsage.Uniform ||| GPUBufferUsage.CopyDst
@@ -239,7 +245,6 @@ let init () = task {
             mkBindGroup (buildPipeline.getBindGroupLayout (uniformGroup "Uniforms" buildShader)) "lsystem-build-bg" [
                 uniformBinding "Uniforms" buildShader, buildParamsBuf
                 storageBinding "bufA" buildShader, bufA
-                storageBinding "bufB" buildShader, bufB
                 storageBinding "meta" buildShader, metaBuf
                 storageBinding "segments" buildShader, segmentsBuf
                 storageBinding "stack" buildShader, stackBuf
@@ -266,11 +271,31 @@ let init () = task {
         let mutable rebuildRequested = true
         let mutable resetGrowth = true
 
+        // -- interactive orthographic camera ---------------------------------
+        let mutable camYaw = 0.0
+        let mutable camPitch = 0.0
+        let mutable panX = 0.0
+        let mutable panY = 0.0
+        let mutable dragging = 0
+        let mutable lastX = 0.0
+        let mutable lastY = 0.0
+
+        let hudEl = document.getElementById "hud"
+        let showStatus (message: string) = hudEl.textContent <- message
+        let reportError (message: string) =
+            showStatus ("Grammar error: " + message + " · previous tree kept")
+            window?__grammarError <- message
+
+        let defaultPreset = LSystemGrammar.defaultPreset
         let guiParams = createObj []
-        guiParams?depth <- 6.0
-        guiParams?angle <- 22.0
+        guiParams?axiom <- defaultPreset.Axiom
+        guiParams?rules <- defaultPreset.Rules
+        guiParams?depth <- float defaultPreset.Depth
+        guiParams?angle <- defaultPreset.Angle
+        guiParams?threeD <- false
         guiParams?growth <- 1.0
         guiParams?wind <- 0.55
+        guiParams?perturbation <- 0.35
         guiParams?zoom <- 1.0
         guiParams?paused <- false
         guiParams?rebuild <- (fun () ->
@@ -280,20 +305,136 @@ let init () = task {
         let markRebuild () = rebuildRequested <- true
 
         let gui = makeGui LilGui "L-system"
-        addSlider gui guiParams "depth" 1. 7. 1.
+        let axiomControl =
+            addControl gui guiParams "axiom"
+            |> named "axiom"
+            |> onChangeUnit markRebuild
+        let rulesControl =
+            addControl gui guiParams "rules"
+            |> named "rules"
+            |> onChangeUnit markRebuild
+        let depthControl =
+            addSlider gui guiParams "depth" 1. 7. 1.
             |> named "depth"
             |> onChangeUnit markRebuild
-            |> ignore
-        addSlider gui guiParams "angle" 5. 45. 1.
+        let angleControl =
+            addSlider gui guiParams "angle" 5. 90. 1.
             |> named "angle (°)"
             |> onChangeUnit markRebuild
+
+        let presetNames =
+            LSystemGrammar.presets
+            |> List.map (fun preset -> preset.Name)
+            |> Microsoft.FSharp.Collections.Array.ofList
+        guiParams?preset <- defaultPreset.Name
+        let applyPreset () =
+            let selected : string = guiParams?preset
+            match LSystemGrammar.presets |> List.tryFind (fun preset -> preset.Name = selected) with
+            | Some preset ->
+                guiParams?axiom <- preset.Axiom
+                guiParams?rules <- preset.Rules
+                guiParams?depth <- float preset.Depth
+                guiParams?angle <- preset.Angle
+                updateDisplay axiomControl
+                updateDisplay rulesControl
+                updateDisplay depthControl
+                updateDisplay angleControl
+                rebuildRequested <- true
+                resetGrowth <- true
+            | None -> ()
+        addMenu gui guiParams "preset" presetNames
+            |> named "grammar preset"
+            |> onChangeUnit applyPreset
             |> ignore
+
+        addControl gui guiParams "threeD" |> named "3D branches" |> onChangeUnit markRebuild |> ignore
         addSlider gui guiParams "growth" 0. 1. 0.01 |> named "growth" |> ignore
         addSlider gui guiParams "wind" 0. 1. 0.01 |> named "wind" |> ignore
-        addSlider gui guiParams "zoom" 0.5 2.5 0.05 |> named "zoom" |> ignore
+        addSlider gui guiParams "perturbation" 0. 1. 0.01 |> named "perturbation" |> ignore
+        let zoomControl =
+            addSlider gui guiParams "zoom" 0.5 2.5 0.05
+            |> named "zoom"
         addControl gui guiParams "paused" |> named "pause" |> ignore
         addControl gui guiParams "rebuild" |> named "replay growth" |> ignore
         window?__params <- guiParams
+        window?__grammarError <- ""
+
+        // -- interactive camera (three.js OrbitControls conventions) -----------
+        let bumpPitch (delta: float) =
+            camPitch <- max -1.45 (min 1.45 (camPitch + delta))
+
+        let bumpZoom (factor: float) =
+            let current : float = guiParams?zoom
+            guiParams?zoom <- max 0.5 (min 2.5 (current * factor))
+            updateDisplay zoomControl
+
+        let resetCamera () =
+            camYaw <- 0.0
+            camPitch <- 0.0
+            panX <- 0.0
+            panY <- 0.0
+            guiParams?zoom <- 1.0
+            updateDisplay zoomControl
+
+        setCursor canvas "grab"
+        canvas.addEventListener("pointerdown", fun (e: Event) ->
+            let pe = e :?> PointerEvent
+            dragging <- (if pe.button = 2 || pe.shiftKey then 2 else 1)
+            lastX <- pe.clientX
+            lastY <- pe.clientY
+            setCursor canvas (if dragging = 2 then "move" else "grabbing")) |> ignore
+
+        window.addEventListener("pointermove", fun (e: Event) ->
+            let pe = e :?> PointerEvent
+            if dragging <> 0 then
+                let dx = pe.clientX - lastX
+                let dy = pe.clientY - lastY
+                lastX <- pe.clientX
+                lastY <- pe.clientY
+                if dragging = 1 then
+                    camYaw <- camYaw - dx * 0.006
+                    bumpPitch (-dy * 0.005)
+                else
+                    let width = max 1.0 (float canvas.clientWidth)
+                    let height = max 1.0 (float canvas.clientHeight)
+                    panX <- panX + 2.0 * dx / width
+                    panY <- panY - 2.0 * dy / height) |> ignore
+
+        window.addEventListener("pointerup", fun (_: Event) ->
+            dragging <- 0
+            setCursor canvas "grab") |> ignore
+
+        window.addEventListener("pointercancel", fun (_: Event) ->
+            dragging <- 0
+            setCursor canvas "grab") |> ignore
+
+        canvas.addEventListener("wheel", fun (e: Event) ->
+            let we = e :?> WheelEvent
+            we.preventDefault()
+            bumpZoom (exp (-we.deltaY * 0.0012))) |> ignore
+
+        canvas.addEventListener("contextmenu", fun (e: Event) -> e.preventDefault()) |> ignore
+
+        window.addEventListener("keydown", fun (e: Event) ->
+            let ke = e :?> KeyboardEvent
+            let t = ke.target :?> HTMLElement
+            let onInput =
+                not (isNull t)
+                && (t.tagName = "INPUT" || t.tagName = "SELECT" || t.tagName = "TEXTAREA")
+            if not onInput then
+                let step = if ke.shiftKey then 4.0 else 1.0
+                let mutable handled = true
+                match ke.key with
+                | "ArrowLeft" -> camYaw <- camYaw + 0.06 * step
+                | "ArrowRight" -> camYaw <- camYaw - 0.06 * step
+                | "ArrowUp" -> bumpPitch (0.06 * step)
+                | "ArrowDown" -> bumpPitch (-0.06 * step)
+                | "+" | "=" -> bumpZoom 1.08
+                | "-" | "_" -> bumpZoom 0.92
+                | "r" | "R" -> resetCamera ()
+                | _ -> handled <- false
+                if handled then
+                    ke.preventDefault()) |> ignore
 
         // -- frame loop ------------------------------------------------------
         let mutable currentGrowth = 0.0
@@ -313,7 +454,9 @@ let init () = task {
             let targetGrowth : float = guiParams?growth
             let depth : int = int (float guiParams?depth)
             let angleDeg : float = guiParams?angle
+            let threeD : bool = guiParams?threeD
             let wind : float = guiParams?wind
+            let perturbation : float = guiParams?perturbation
             let zoom : float = guiParams?zoom
 
             if not paused then shaderTime <- shaderTime + dt
@@ -324,30 +467,50 @@ let init () = task {
             if abs (targetGrowth - currentGrowth) < 0.001 then currentGrowth <- targetGrowth
 
             setField buildData buildFields "angle" (float32 (angleDeg * Math.PI / 180.0))
-            setField buildData buildFields "depth" (float32 depth)
+            setField buildData buildFields "threeD" (if threeD then 1.0f else 0.0f)
             device.queue.writeBuffer(buildParamsBuf, 0., !!buildData)
 
             setField animateData animateFields "growth" (float32 currentGrowth)
             setField animateData animateFields "time" (float32 shaderTime)
             setField animateData animateFields "wind" (float32 wind)
+            setField animateData animateFields "perturbation" (float32 perturbation)
             device.queue.writeBuffer(animateParamsBuf, 0., !!animateData)
 
             setField renderData renderFields "maxDepth" (float32 depth)
             setField renderData renderFields "zoom" (float32 zoom)
+            setField renderData renderFields "yaw" (float32 camYaw)
+            setField renderData renderFields "pitch" (float32 camPitch)
+            setField renderData renderFields "panX" (float32 panX)
+            setField renderData renderFields "panY" (float32 panY)
             device.queue.writeBuffer(renderParamsBuf, 0., !!renderData)
 
             let enc = device.createCommandEncoder()
 
             if rebuildRequested then
                 rebuildRequested <- false
-                if resetGrowth then
-                    resetGrowth <- false
-                    currentGrowth <- 0.0
-                let cp = enc.beginComputePass()
-                cp.setPipeline buildPipeline
-                cp.setBindGroup(0., Some buildBG)
-                cp.dispatchWorkgroups(1.)
-                cp.``end``()
+                let axiomText : string = guiParams?axiom
+                let rulesText : string = guiParams?rules
+                let expanded =
+                    match LSystemGrammar.parse axiomText rulesText with
+                    | Error message -> Error message
+                    | Ok grammar -> LSystemGrammar.expand grammar depth symbolCapacity
+                match expanded with
+                | Error message -> reportError message
+                | Ok symbols ->
+                    if symbols.Length > 0 then
+                        device.queue.writeBuffer(bufA, 0., !!symbols)
+                    let metaData = [| uint32 symbols.Length |]
+                    device.queue.writeBuffer(metaBuf, 0., !!metaData)
+                    if resetGrowth then
+                        resetGrowth <- false
+                        currentGrowth <- 0.0
+                    let cp = enc.beginComputePass()
+                    cp.setPipeline buildPipeline
+                    cp.setBindGroup(0., Some buildBG)
+                    cp.dispatchWorkgroups(1.)
+                    cp.``end``()
+                    showStatus (sprintf "L-system: %d symbols · depth %d" symbols.Length depth)
+                    window?__grammarError <- ""
 
             let ap = enc.beginComputePass()
             ap.setPipeline animatePipeline

@@ -4,4 +4,34 @@
 - [x] restore the no ui shortcut
 - [x] the real time plot right to the fps should be a plain plot of the GPU load
 - [x] port `/Users/fradav/Documents/Dev/dotnet/FSharp/quarto-engines/fable-engine/fable/webgpu.qmd` to Fable.Wgsl so that the shaders are real F# code, update the tutorial, add it to /Users/fradav/Documents/Dev/Sites/webgpu-playground/samples/docs
-- [x] Braistorm an AI assisted shader generator. How could Fable/Fsharp helps it with, the idea is to have a 100% browser backed LLM with the Fable repl modifying iteratively a shader from a prompt, compiling it and assessing the result and so on.
+- [ ] Brainstorm an AI assisted shader generator. How could Fable/Fsharp helps it with, the idea is to have a 100% browser backed LLM with the Fable repl modifying iteratively a shader from a prompt, compiling it and assessing the result and so on. Discuss the result
+
+## AI assisted shader generator (note: `ia-webgpu-fable.project.md`)
+
+- [x] Local prototype on the existing REPL: full-screen-triangle fragment shader, fixed uniforms, one change at a time
+- [x] Add a prompt field and an in-browser LLM to the REPL page (Transformers.js 4.3.2 on WebGPU)
+- [x] Wire the prompt → edit → compile loop: send the F# source to the REPL server, get back the diagnostics and the generated module
+- [x] Assemble and validate the WGSL with `Wgsl.Backend.Assemble.assemble`, display the result on the canvas
+- [x] On error, keep the last valid shader displayed and present the diagnostics in the page (also reject replies without `let shader`)
+- [x] Share the prompt between the page and the offline harness (`repl/ai-prompt.json`)
+- [x] Offline eval harness (`tools/ai-eval`): 21 cases, extract → Fable compile → node build → regex checks
+- [x] Evaluate Qwen3.5-0.8B baseline: thinking off 8/21, thinking on 15/21 (loops on hard cases)
+- [x] Try weight-space programming on Qwen3.5-0.8B (published edit and weaker α variants): negative, dropped
+- [x] Synthetic edit dataset (400 train / 48 valid) + PyTorch/MPS LoRA fine-tune → 21/21, 0 loops (thinking off)
+- [x] Export the LoRA model to ONNX q4f16 (re-quantize `MatMulNBits` in place) and serve it from `.models/ai-eval/`
+- [x] Verify the full browser flow in Chrome: generate → compile → canvas render (`llm: done — shader live`)
+- [ ] Fix or work around Safari's WebGPU hang on the long shader prefill (Chrome is the supported browser for now)
+- [ ] Publish or bundle the LoRA ONNX model: it only exists in the local `.models/` cache, not on the Hugging Face hub
+- [ ] Rebuild the full site (`./build.sh -t Docs`) after the `repl.html` / `ai.js` changes and check the docs pages
+- [ ] Re-test Qwen3.5-2B and 4B in Chrome on the eval cases; keep them as optional models
+- [ ] Extend the eval cases and the training data beyond the fixed template (uniforms, freer prompts, other shader structures)
+- [ ] Later: automated visual evaluation (fixed scene/time/camera, image or metric comparison)
+
+## Generic L-Systen 
+- [x] translate any L-System syntax into Fable/shaders
+- [x] Three dimensional
+- [x] generic "whole" system animation/perturbation like the "soft aquatic" wind we already did
+
+## Various 
+- [x] Put proper LICENSE on all sites : CC-by-4
+- [x] Add HDR rendering to the starry night sample
