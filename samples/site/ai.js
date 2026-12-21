@@ -37,15 +37,50 @@ async function library() {
   return transformers;
 }
 
+function baseName(file) {
+  return String(file).split("/").pop();
+}
+
 function progressText(report) {
   if (!report) return "";
   if (report.status === "progress" && report.file) {
-    return `${report.file} ${Math.round(report.progress || 0)}%`;
+    return `${baseName(report.file)} ${Math.round(report.progress || 0)}%`;
   }
-  if (report.status === "download" && report.file) return `fetching ${report.file}`;
-  if (report.status === "done" && report.file) return `${report.file} ready`;
+  if (report.status === "download" && report.file) return `fetching ${baseName(report.file)}`;
+  if (report.status === "done" && report.file) return `${baseName(report.file)} ready`;
   if (report.status === "ready") return "model ready";
   return "";
+}
+
+// Transformers.js fires progress_callback for every chunk (hundreds of times
+// per second). Forwarding each one to the DOM makes the status line buzz and
+// reflow the toolbar; coalesce to a calm ~5 Hz and skip repeats.
+function throttledProgress(onProgress, intervalMs = 200) {
+  if (!onProgress) return () => {};
+  let last = 0;
+  let lastText = "";
+  let pending = "";
+  let timer = null;
+  const flush = () => {
+    timer = null;
+    if (!pending || pending === lastText) return;
+    lastText = pending;
+    last = performance.now();
+    pending = "";
+    onProgress(lastText);
+  };
+  return (text) => {
+    if (!text || text === lastText) return;
+    const now = performance.now();
+    if (now - last >= intervalMs) {
+      lastText = text;
+      last = now;
+      onProgress(text);
+    } else {
+      pending = text;
+      if (timer === null) timer = setTimeout(flush, Math.max(0, intervalMs - (now - last)));
+    }
+  };
 }
 
 async function hasWebGpu() {
@@ -59,16 +94,16 @@ async function hasWebGpu() {
 }
 
 async function loadPipeline(lib, modelId, attempts, onProgress) {
+  const report = throttledProgress(onProgress);
   let lastError = null;
   for (const attempt of attempts) {
     try {
       const gen = await lib.pipeline("text-generation", modelId, {
         device: attempt.device,
         dtype: attempt.dtype,
-        progress_callback: (report) => {
-          if (!onProgress) return;
-          const text = progressText(report);
-          if (text) onProgress(text);
+        progress_callback: (r) => {
+          const text = progressText(r);
+          if (text) report(text);
         },
       });
       return { gen, device: attempt.device };

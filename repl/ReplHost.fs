@@ -489,8 +489,11 @@ let private init () = task {
                         aiStatus false (sprintf "llm: loading %s…" modelId)
                         let onProgress (msg : string) =
                             if not (isNull msg) && msg <> "" then
-                                aiStatus false ("llm: " + msg)
-                                if msg.Contains "failed" then appendLog ("LLM: " + msg)
+                                if msg.Contains "failed" then
+                                    // keep the status line on the last download progress
+                                    appendLog ("LLM: " + msg)
+                                else
+                                    aiStatus false ("llm: " + msg)
                         do! (awaitAny (ai?ensure(modelId, onProgress)) : Task<unit>)
                         aiStatus false "llm: generating…"
                         setText "aireply" ""

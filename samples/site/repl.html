@@ -22,8 +22,8 @@
             border: 1px solid #2e6a96; border-radius: 4px; padding: 5px 8px;
             font: inherit; }
   #prompt::placeholder { color: #5b7f9a; }
-  #aicontrols { flex: 0 0 auto; display: flex; flex-wrap: wrap; gap: 6px;
-                align-items: center; justify-content: flex-end; max-width: 48%; }
+  #aicontrols { flex: 0 0 48%; display: flex; flex-wrap: wrap; gap: 6px;
+                align-items: center; justify-content: flex-end; min-width: 0; }
   #aicontrols select, #aicontrols button {
     background: #14405e; color: #cfe6f7; border: 1px solid #2e6a96;
     border-radius: 4px; padding: 3px 10px; font: inherit; }
@@ -31,7 +31,10 @@
   #aicontrols button:hover:not(:disabled) { background: #1a527a; }
   #aicontrols button:disabled { opacity: .45; cursor: default; }
   #thinklabel { color: #7fa8c4; cursor: pointer; user-select: none; }
-  #aistatus { color: #7fa8c4; }
+  /* fixed-width status row: changing text never reflows the toolbar */
+  #aistatus { flex: 1 1 100%; min-width: 0; color: #7fa8c4; text-align: right;
+              white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+              line-height: 1.4em; height: 1.4em; }
   #aistatus.bad { color: #e88; }
   #wrap { display: flex; flex: 1 1 auto; min-height: 0; }
   #left { width: 46%; min-width: 380px; display: flex; flex-direction: column;
