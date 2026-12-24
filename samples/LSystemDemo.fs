@@ -494,6 +494,7 @@ let init () = task {
             setField animateData animateFields "time" (float32 shaderTime)
             setField animateData animateFields "wind" (float32 wind)
             setField animateData animateFields "perturbation" (float32 perturbation)
+            setField animateData animateFields "threeD" (if threeD then 1.0f else 0.0f)
             device.queue.writeBuffer(animateParamsBuf, 0., !!animateData)
 
             setField renderData renderFields "maxDepth" (float32 depth)

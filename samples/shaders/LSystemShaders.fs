@@ -113,6 +113,16 @@ let private perturbationOffset (minB: E) (treeSize: E) (time: E) (p: E) =
         (cos (phase * f 0.8 + (x q) * f 4.0 + (y q) * f 3.0)
          * sin ((z q) * f 5.0 + phase * f 0.6))
 
+/// Smooth out-of-plane wave for planar grammars. It depends only on the
+/// segment position, so shared joints stay connected and closed curves stay
+/// closed while the front view keeps the original planar shape.
+let private depthWaveOffset (minB: E) (treeSize: E) (p: E) =
+    let q = (p - minB) / treeSize
+    let u = x q
+    let v = y q
+    sin (u * f 6.2831853 + v * f 3.1415927) * f 0.16
+    + sin (v * f 9.424778 - u * f 3.1415927) * f 0.05
+
 /// Orthographic view rotation. The default yaw/pitch are zero, preserving the
 /// original 2D presentation; rotating them reveals the third dimension.
 let private viewPoint (p: E) (center: E) (yaw: E) (pitch: E) =
@@ -168,6 +178,7 @@ let buildLSystemBuild () : CModule =
         let parent = m.Declare("parent", i -1)
         let branchDepth = m.Declare("branchDepth", f 0.0)
         let sp = m.Declare("sp", i 0)
+        let has3D = m.Declare("has3D", i 0)
         let segCount = m.Declare("segCount", i 0)
         let minX = m.Declare("minX", f 0.0)
         let maxX = m.Declare("maxX", f 0.0)
@@ -212,7 +223,10 @@ let buildLSystemBuild () : CModule =
             let h1 = fract (sin (seed * f 12.9898) * f 43758.5453)
             let h2 = fract (sin (seed * f 78.233) * f 24634.6345)
             let h3 = fract (sin (seed * f 39.3467) * f 38534.1234)
-            let turnRoll = (h1 - f 0.5) * f 0.36
+            // Only turns inside a bracketed branch get the random roll;
+            // planar grammars are spread in 3D by the coherent depth wave.
+            let inBranch = condE (gt branchDepth (f 0.0)) (f 1.0) (f 0.0)
+            let turnRoll = (h1 - f 0.5) * f 0.36 * inBranch
             let branchRoll = (h3 - f 0.5) * f 1.2
             let branchTilt = (h2 - f 0.5) * f 0.6
             let next = p + oy * segStep
@@ -236,6 +250,7 @@ let buildLSystemBuild () : CModule =
                 ]
             let pushAction =
                 m.Seq [
+                    m.Assign(has3D, i 1)
                     m.If(lt sp (i 256),
                         m.Seq [
                             storagePut stack sp
@@ -272,10 +287,10 @@ let buildLSystemBuild () : CModule =
                         (rotateY
                             (rotateZ current minusTurn)
                             (threeD * turnRoll))
-                  sAmp, assignOrientation (rotateY current angle)
-                  sCircumflex, assignOrientation (rotateY current (f 0.0 - angle))
-                  sBackslash, assignOrientation (rotateX current angle)
-                  sSlash, assignOrientation (rotateX current (f 0.0 - angle))
+                  sAmp, m.Seq [ m.Assign(has3D, i 1); assignOrientation (rotateY current angle) ]
+                  sCircumflex, m.Seq [ m.Assign(has3D, i 1); assignOrientation (rotateY current (f 0.0 - angle)) ]
+                  sBackslash, m.Seq [ m.Assign(has3D, i 1); assignOrientation (rotateX current angle) ]
+                  sSlash, m.Seq [ m.Assign(has3D, i 1); assignOrientation (rotateX current (f 0.0 - angle)) ]
                   sOpen, pushAction
                   sClose, m.If(gt sp (i 0), popAction, m.Nop) ]
             let rec select (cases: (E * CStatement) list) : CStatement =
@@ -285,6 +300,7 @@ let buildLSystemBuild () : CModule =
             select actions))
 
         m.Add(storagePut meta (i 0) (toU32 segCount))
+        m.Add(storagePut meta (i 1) (toU32 has3D))
         m.Add(storagePut bounds (i 0)
             (ctor boundsTy [ minX; maxX; minY; maxY; minZ; maxZ ]))
     )
@@ -309,10 +325,12 @@ let buildLSystemAnimate () : CModule =
     let time = m.Uniform("time", CType.f32)
     let wind = m.Uniform("wind", CType.f32)
     let perturbation = m.Uniform("perturbation", CType.f32)
+    let threeD = m.Uniform("threeD", CType.f32)
 
     m.Compute("cs_main", 64, 1, 1, fun () ->
         let idx = m.Declare("i", toI32 (x globalInvocationId))
         let count = m.Declare("count", toI32 (storageAt meta (i 0)))
+        let has3D = m.Declare("has3D", toF32 (storageAt meta (i 1)))
         let seg = m.Declare("seg", storageAt segments idx)
         let b = m.Declare("b", storageAt bounds (i 0))
         let j = m.Declare("j", idx)
@@ -389,8 +407,14 @@ let buildLSystemAnimate () : CModule =
                     let offsetB =
                         perturbationOffset minB treeSize time b0 * perturbAmt
                         + vec3E (windAmt * hfB * hfB) (f 0.0) (windZ * hfB * hfB)
-                    let a = a0 + offsetA
-                    let bPoint = b0 + offsetB
+                    let waveOn =
+                        condE (gt threeD (f 0.5))
+                            (condE (lt has3D (f 0.5)) (f 1.0) (f 0.0))
+                            (f 0.0)
+                    let waveA = depthWaveOffset minB treeSize a0 * waveOn * treeSize
+                    let waveB = depthWaveOffset minB treeSize b0 * waveOn * treeSize
+                    let a = a0 + offsetA + vec3E (f 0.0) (f 0.0) waveA
+                    let bPoint = b0 + offsetB + vec3E (f 0.0) (f 0.0) waveB
 
                     storagePut animated idx
                         (ctor animTy
