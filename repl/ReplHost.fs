@@ -1,12 +1,14 @@
-// The live-repl editor page (Fable), served by tools/ReplServer.
+// The live-repl editor page (Fable), served by tools/ReplServer or as a static
+// page (Quarto preview, GitHub Pages).
 //
 // Left: the editable shader source (repl/ReplShader.fs on disk). Run (button
-// or Ctrl/Cmd+Enter) POSTs it to the server, which recompiles repl/Repl.fsproj
-// with dotnet fable; on success the page imports the fresh
-// /out/ReplShader.js?v=<version>, calls its `build ()` for the WGSL and its
-// `host ()` for the uniform layout, and swaps the render pipeline live while
-// the animation keeps running. Nothing here references the generator — the
-// shader module is the only consumer of Wgsl/Wgsl.Backend, imported at runtime.
+// or Ctrl/Cmd+Enter) compiles it and swaps the render pipeline live while the
+// animation keeps running. With the REPL server, the source is POSTed to
+// /api/compile (dotnet fable) and the fresh /out/ReplShader.js is imported;
+// on a static host, ReplInterpreter.js evaluates the shader subset in the
+// browser and returns the assembled WGSL and uniform layout. Nothing here
+// references the generator — the shader module is the only consumer of
+// Wgsl/Wgsl.Backend, imported at runtime.
 module ReplHost
 
 open System
@@ -210,8 +212,8 @@ let mutable frames = 0
 
 let private init () = task {
     // The REPL server answers /api/source with the editable shader; a static
-    // host (Quarto preview, GitHub Pages) does not, so the page falls back to
-    // the precompiled preview shipped next to it in ./repl/.
+    // host (Quarto preview, GitHub Pages) does not, so the page reads the
+    // shipped ./repl/ReplShader.fs and compiles edits in the browser.
     let! serverSource = tryFetchText "/api/source"
     let serverMode = not (isNull serverSource)
     if serverMode then (el "server-note")?hidden <- true
@@ -276,10 +278,8 @@ let private init () = task {
             mouseY <- 1.0 - (my - unbox<float> rect?top) / unbox<float> rect?height * 2.0
             ()) |> ignore
 
-        // -- one run of the user shader becomes one render state -------------
-        let buildState (shader : obj) =
-            let code : string = unbox (shader?build ())
-            let info : obj = unbox (shader?host ())
+        // -- one compiled WGSL + uniform layout becomes one render state -----
+        let buildState (code : string) (info : obj) =
             let size : int = int info?size
 
             let md = createEmpty<GPUShaderModuleDescriptor>
@@ -333,15 +333,14 @@ let private init () = task {
                 | Some (_, b) -> Microsoft.FSharp.Collections.Array.zeroCreate<float32> (int (b.size / 4.0))
                 | None -> Microsoft.FSharp.Collections.Array.zeroCreate<float32> 0
 
-            (pipeline, bindGroup, data, fields, code)
+            (pipeline, bindGroup, data, fields)
 
         let mutable lastGoodSource = ""
-        let mutable staticSource = ""
 
-        // Install a compiled shader module as the current pipeline and show its
-        // WGSL; shared by the server compile and the static preview.
-        let activate (shader : obj) =
-            let pipeline, bindGroup, data, fields, code = buildState shader
+        // Install a compiled WGSL + uniform layout as the current pipeline and
+        // show its WGSL; shared by the server compile and the in-browser one.
+        let activateCode (code : string) (info : obj) =
+            let pipeline, bindGroup, data, fields = buildState code info
             current <-
                 Some
                     {
@@ -355,17 +354,57 @@ let private init () = task {
             let wd = el "wgsl-details"
             ignore (wd?setAttribute("open", ""))
 
+        let activate (shader : obj) =
+            let code : string = unbox (shader?build ())
+            let info : obj = unbox (shader?host ())
+            activateCode code info
+
+        let mutable interpreter : obj option = None
+        let getInterpreter () : Task<obj> = task {
+            match interpreter with
+            | Some m -> return m
+            | None ->
+                let! m = importJs (resolveUrl "./repl/ReplInterpreter.js") : Task<obj>
+                interpreter <- Some m
+                return m
+        }
+
+        // Static host: evaluate the editor source in the browser, so edits and
+        // LLM-generated shaders compile and render without any server.
         let runStatic () : Task<bool> = task {
-            setStatus false "loading static preview…"
+            let source = string (cm?getValue ())
+            setStatus false "compiling…"
+            for (ln, sev) in marked do unmarkLine cm (ln - 1) sev
+            marked <- []
+            clearErrorList ()
             try
-                let! shader = importJs (resolveUrl "./repl/ReplShader.js") : Task<obj>
-                activate shader
-                lastGoodSource <- staticSource
-                setStatus false "ok · static preview"
-                return true
+                let! interp = getInterpreter ()
+                let result : obj = interp?compile source
+                if not (unbox<bool> result?ok) then
+                    let msg : string = string result?error
+                    let line : int = int result?line
+                    let loc = if line > 0 then sprintf "ReplShader.fs:%d" line else "ReplShader.fs"
+                    if line > 0 then
+                        marked <- (line, "error") :: marked
+                        markLine cm (line - 1) "error"
+                    addErrorItem "error" loc msg (fun () ->
+                        if line > 0 then
+                            cm?setCursor(line - 1, 0) |> ignore
+                            cm?focus () |> ignore
+                        ())
+                    setStatus true "compile failed — last good frame kept"
+                    appendLog ("Compile: " + msg)
+                    return false
+                else
+                    let code : string = unbox result?code
+                    let info : obj = unbox result?host
+                    activateCode code info
+                    lastGoodSource <- source
+                    setStatus false "ok · compiled in browser"
+                    return true
             with e ->
-                setStatus true "shader module failed"
-                addErrorItem "error" "module" (string e.Message) (fun () -> ())
+                setStatus true "compile failed — last good frame kept"
+                addErrorItem "error" "interpreter" (string e.Message) (fun () -> ())
                 appendLog (string e.Message)
                 return false
         }
@@ -415,14 +454,8 @@ let private init () = task {
         }
 
         let run () : Task<bool> = task {
-            if serverMode then
-                return! runServer ()
-            elif staticSource = "" || string (cm?getValue ()) = staticSource then
-                return! runStatic ()
-            else
-                setStatus true "static preview — compiling needs the local REPL server"
-                appendLog "Static preview: the shader is precompiled. Run ./build.sh -t Repl (or the Quarto preview server) to compile edits."
-                return false
+            if serverMode then return! runServer ()
+            else return! runStatic ()
         }
 
         // -- frame loop: fill the uniforms by name, draw the triangle ---------
@@ -518,14 +551,10 @@ let private init () = task {
                         else
                             cm?setValue (withHeader header code) |> ignore
                             ignore ((el "aireply-details")?setAttribute("open", ""))
-                            if serverMode then
-                                aiStatus false "llm: done — compiling…"
-                                let! ok = run ()
-                                if ok then aiStatus false "llm: done — shader live"
-                                else aiStatus true "llm: compile failed — last good shader kept"
-                            else
-                                aiStatus true "llm: F# updated in the editor — compiling needs the local REPL server"
-                                appendLog "Static preview: the generated F# is in the editor; run the REPL server to compile it."
+                            aiStatus false "llm: done — compiling…"
+                            let! ok = run ()
+                            if ok then aiStatus false "llm: done — shader live"
+                            else aiStatus true "llm: compile failed — last good shader kept"
                     with e ->
                         aiStatus true ("llm: " + string e.Message)
                         appendLog ("LLM: " + string e.Message)
@@ -556,7 +585,6 @@ let private init () = task {
         let! src =
             if serverMode then task { return string serverSource }
             else fetchText "./repl/ReplShader.fs"
-        if not serverMode then staticSource <- src
         cm?setValue src |> ignore
         let! _ = run ()
         return ()

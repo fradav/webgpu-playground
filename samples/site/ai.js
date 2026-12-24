@@ -8,12 +8,13 @@
 // The model weights are downloaded from Hugging Face on first use and cached
 // by the browser; inference runs locally (WebGPU when available).
 //
-// The default model is ai-eval/Qwen3.5-0.8B-LoRA-ONNX, a Qwen3.5-0.8B LoRA
-// fine-tune for this shader-edit task (trained non-thinking; built by
-// tools/ai-eval). The stock onnx-community Qwen3.5-2B/0.8B/4B-ONNX models
-// (native VLMs, q4f16 text sessions only — the vision encoder is not fetched)
-// are also offered. enable_thinking=false keeps the chat template in its fast
-// non-thinking mode.
+// The default model is onnx-community/Qwen3.5-0.8B-ONNX, public on the
+// Hugging Face hub. The Qwen3.5-0.8B LoRA fine-tune for this shader-edit task
+// (built by tools/ai-eval) is served from the local .models/ cache by the REPL
+// server and is not published on the hub. The stock onnx-community
+// Qwen3.5-2B/0.8B/4B-ONNX models (native VLMs, q4f16 text sessions only — the
+// vision encoder is not fetched) are also offered. enable_thinking=false keeps
+// the chat template in its fast non-thinking mode.
 
 let transformers = null;
 let generator = null;
@@ -21,9 +22,8 @@ let loadedModel = null;
 let loadedDevice = null;
 let loadedRequest = null;
 
-// Models served from the local .models/ cache are not on the Hugging Face hub
-// (the LoRA fine-tune is not published). On a static host (GitHub Pages) the
-// local files 404 and the hub has no such repo, so fall back to a hub model.
+// Public hub fallback when a selected model cannot be loaded (missing local
+// cache entry, repo not on the hub, or a device failure).
 const FALLBACK_MODEL = "onnx-community/Qwen3.5-0.8B-ONNX";
 
 async function library() {

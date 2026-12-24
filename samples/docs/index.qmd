@@ -135,7 +135,7 @@ The demo uses a Nottale-inspired fractal star distribution. Its number density `
 
 [Read the chapter](07-repl.qmd)
 
-The repl provides a text editor for `repl/ReplShader.fs`. Run invokes `dotnet fable` and swaps the pipeline without reloading the page. The shader's own `host ()` export supplies the uniform layout, so the host does not hardcode offsets. Type errors arrive as compiler messages with file and line. A prompt field drives an in-browser Qwen3.5 model (a 0.8B LoRA fine-tune for shader edits by default, through Transformers.js on WebGPU) that rewrites the shader and recompiles it; use Chrome for the AI panel, as Safari's WebGPU stalls on the long shader prompt. On the static site the page renders the precompiled shader and can still run the model, but compiling edits needs the local REPL server.
+The repl provides a text editor for `repl/ReplShader.fs`. Run compiles the edited shader and swaps the pipeline without reloading the page: with the REPL server it invokes `dotnet fable`, on a static host it evaluates the shader in the browser with `ReplInterpreter.js`. The shader's own `host ()` export supplies the uniform layout, so the host does not hardcode offsets. Type errors arrive with file and line. A prompt field drives an in-browser Qwen3.5 model (0.8B by default, through Transformers.js on WebGPU) that rewrites the shader and recompiles it; use Chrome for the AI panel, as Safari's WebGPU stalls on the long shader prompt. On the static site edits compile and render in the browser, so the full edit/LLM loop works without a server.
 
 ## 8. WebGPU tutorial — F# shaders with Wgsl.Dsl
 

@@ -2,21 +2,21 @@
 title: "7. The live repl — editing an F# shader and watching it run"
 ---
 
-Preview: `quarto preview samples/docs --no-browser --port 8896` · page: `http://127.0.0.1:8896/samples/repl.html` · Source: [`tools/Repl/ReplHost.fs`](tools/Repl/ReplHost.fs) · Shader being edited: [`tools/Repl/ReplShader.fs`](tools/Repl/ReplShader.fs) · Server source: [`tools/ReplServer/Program.fs`](tools/ReplServer/Program.fs)
+Preview: `quarto preview samples/docs --no-browser --port 8896` · page: `http://127.0.0.1:8896/samples/repl.html` · Source: [`tools/Repl/ReplHost.fs`](tools/Repl/ReplHost.fs) · Shader being edited: [`tools/Repl/ReplShader.fs`](tools/Repl/ReplShader.fs) · In-browser interpreter: [`tools/Repl/ReplInterpreter.fs`](tools/Repl/ReplInterpreter.fs) · Server source: [`tools/ReplServer/Program.fs`](tools/ReplServer/Program.fs)
 
 ![the repl editing ReplShader.fs, its assembled WGSL open below, plasma on the canvas](img/repl.png)
 
-The REPL adds a server-driven edit/compile loop to the same F# shader stack used by the demos. The regular demos assemble WGSL in the browser from `samples/shaders/*.fs`; the REPL recompiles its editable file with `dotnet fable` when Run is pressed. The REPL page is the same kind of page as the other demos: `samples/site/repl.html` is copied to `_site/samples/repl.html` by the Docs target and is linked from both navigation menus. The page puts a text editor on the left and a canvas on the right. The text uses the 100%-Fable shader stack: F# with `Wgsl.Dsl` and `Wgsl.Backend`. Pressing Run recompiles it and swaps the running pipeline without reloading the page.
+The REPL adds an edit/compile loop to the same F# shader stack used by the demos. The regular demos assemble WGSL in the browser from `samples/shaders/*.fs`; the REPL compiles its editable file when Run is pressed — with `dotnet fable` through `ReplServer`, or in the browser with the shipped interpreter on a static host. The REPL page is the same kind of page as the other demos: `samples/site/repl.html` is copied to `_site/samples/repl.html` by the Docs target and is linked from both navigation menus. The page puts a text editor on the left and a canvas on the right. The text uses the 100%-Fable shader stack: F# with `Wgsl.Dsl` and `Wgsl.Backend`. Pressing Run recompiles it and swaps the running pipeline without reloading the page.
 
-A static Quarto preview can serve the HTML, CSS and JavaScript, but it cannot execute `dotnet fable`. The Docs target therefore also ships a static preview of the shader: `ReplShader.fs` is compiled by Fable into `_site/samples/repl/ReplShader.js`, and the source and the shared LLM prompt are copied next to the page. The page probes `/api/source`: with the REPL server it compiles edits, without one it renders the precompiled shader, shows the source in the editor and explains that compiling edits needs the local server. The GitHub Pages site is built this way, so the demo works there without a server. The project preview configuration starts `ReplServer` as the external preview server, so the docs, tutorial, demos and REPL API share the requested port. After `./build.sh -t Docs`, run `quarto preview samples/docs --no-browser --port 8896` and open `http://127.0.0.1:8896/samples/repl.html`; no cross-origin proxy or CORS setup is needed.
+A static host (GitHub Pages, plain `quarto render`/`quarto preview`) cannot execute `dotnet fable`. The Docs target therefore ships the editable source, the shared LLM prompt and an in-browser compiler next to the page: `repl/ReplShader.fs` and `repl/ReplInterpreter.fs` are compiled by Fable into `_site/samples/repl/`, and `samples/site/repl.html` loads them. The page probes `/api/source`: with the REPL server it compiles edits with Fable, without one it evaluates the editor content with `ReplInterpreter.compile`, which builds the same `Wgsl.Dsl` IR with the same `Fable.Wgsl` packages and calls `Wgsl.Backend.Assemble.assemble`. The assembled WGSL and uniform layout are therefore identical, and editing, the AI panel and rendering all work on the GitHub Pages site without a server. The project preview configuration starts `ReplServer` as the external preview server, so the docs, tutorial, demos and REPL API share the requested port. After `./build.sh -t Docs`, run `quarto preview samples/docs --no-browser --port 8896` and open `http://127.0.0.1:8896/samples/repl.html`; no cross-origin proxy or CORS setup is needed.
 
-Shader edits take about a second. The older plugin stack had two failure modes: silent `unsupported value` fallbacks and dead shaders that only showed up in the browser console. Neither failure can happen here. The shader body is ordinary eager F#, so an ill-typed expression is an F# compile error. The editor marks the error on its line and lists it as a clickable item under the canvas.
+With the REPL server a shader edit takes about a second; the in-browser interpreter answers immediately. The older plugin stack had two failure modes: silent `unsupported value` fallbacks and dead shaders that only showed up in the browser console. Neither failure can happen here. The shader body is ordinary eager F#, so an ill-typed expression is a compile error in either path. The editor marks the error on its line and lists it as a clickable item under the canvas.
 
 ---
 
 ## 1. Architecture
 
-There is no in-browser F# compiler. `ReplServer` is a plain `HttpListener` which serves both the assembled Quarto site (`_site`) and the REPL API. The page re-imports a URL after each successful compilation:
+There are two compile paths. With `ReplServer` (a plain `HttpListener` which serves both the assembled Quarto site `_site` and the REPL API), the page POSTs the source and re-imports a fresh URL after each successful compilation:
 
 ```text
 samples/repl.html (CodeMirror, F# highlighted; served by ReplServer)
@@ -33,9 +33,21 @@ page, on ok:  import("/out/ReplShader.js?v=" + version)   ← fresh compile, fre
 createShaderModule → createRenderPipeline (auto layout) → next frame draws it
 ```
 
-`repl/Repl.fsproj` is a one-file project that references the WGSL backend through the `Fable.Wgsl` and `Fable.Wgsl.Backend` source packages (paket). The repl therefore needs no FShade and no sibling checkout. The old `tools/ShaderGen` and `samples/generated` modules are optional legacy artifacts and are not involved in the REPL. Compilation takes ~1 s warm, so the Run button behaves like a real build.
+On a static host (GitHub Pages, plain Quarto render) there is no server. The page imports the Fable-compiled `ReplInterpreter.js` shipped in `_site/samples/repl/` and calls `compile(source)` on the editor text:
 
-The host page (repository source `repl/ReplHost.fs`, published as [`tools/Repl/ReplHost.fs`](tools/Repl/ReplHost.fs)) does not reference `tools/ShaderGen`. It consumes two plain-JS exports from whatever the user's shader compiles to. A broken shader causes a runtime import failure rather than a broken page. The old frame keeps animating, and the log gets the compiler output.
+```text
+samples/repl.html (GitHub Pages)
+   │  import("./repl/ReplInterpreter.js")   ← Fable-compiled interpreter, ships with the page
+   │  compile(editor source) → { ok, code, host, error, line }
+   ▼
+page, on ok:  code → WGSL text, host → uniform-block layout (offsets, kinds)
+   ▼
+createShaderModule → createRenderPipeline (auto layout) → next frame draws it
+```
+
+`repl/Repl.fsproj` is a one-file project that references the WGSL backend through the `Fable.Wgsl` and `Fable.Wgsl.Backend` source packages (paket). The repl therefore needs no FShade and no sibling checkout. The old `tools/ShaderGen` and `samples/generated` modules are optional legacy artifacts and are not involved in the REPL. With the server, compilation takes ~1 s warm; the in-browser interpreter returns in milliseconds.
+
+The host page (repository source `repl/ReplHost.fs`, published as [`tools/Repl/ReplHost.fs`](tools/Repl/ReplHost.fs)) does not reference `tools/ShaderGen`. It consumes the WGSL text and the uniform layout, either from the server-compiled module (`build ()` and `host ()`) or from the in-browser interpreter (`compile`). A broken shader keeps the old frame animating and adds the message to the log; on the server path a failed import is handled the same way.
 
 ## 2. The contract between page and shader
 
@@ -53,7 +65,7 @@ Renaming or adding uniforms therefore works; the unknown ones read as zero. Chan
 
 The two API routes are `GET /api/source`, which returns the current `repl/ReplShader.fs`, and `POST /api/compile`. A POST of the editor content overwrites `repl/ReplShader.fs`, runs `dotnet fable` and answers with the exit status, the captured compiler output and a version counter. The source hash makes repeat compiles of unchanged text free (`unchanged: true`). The page's boot sequence uses this path: it loads the on-disk source and runs it. If nothing changed since the server started, the first import is instant.
 
-With a plain static host (GitHub Pages, `quarto render`/`quarto preview` without the external server), `/api/source` and `/api/compile` do not exist. The page then loads `./repl/ReplShader.fs` into the editor and imports the precompiled `./repl/ReplShader.js`, so the canvas and the assembled WGSL panel work as usual and the status reads `ok · static preview`. Editing and pressing Run is refused with an explicit message instead of pretending to compile F# in the browser. The configured Quarto preview avoids that fallback by starting `ReplServer` through `project.preview.serve`. The standalone `./build.sh -t Repl` target remains available when only the editor is needed.
+With a plain static host (GitHub Pages, `quarto render`/`quarto preview` without the external server), `/api/source` and `/api/compile` do not exist. The page loads `./repl/ReplShader.fs` into the editor and compiles edits in the browser with `ReplInterpreter.js` (source `repl/ReplInterpreter.fs`, published as [`tools/Repl/ReplInterpreter.fs`](tools/Repl/ReplInterpreter.fs)): the interpreter parses the shader subset (`let` bindings, `m.Uniform`/`m.Input`/`m.Declare`/`m.WriteOut`/`m.Build`, `m.Entry`, `CType.*`, the `Wgsl.Dsl` builtins and operators), builds the same `Wgsl.Dsl` IR with the same `Fable.Wgsl` packages, and calls `Wgsl.Backend.Assemble.assemble`. The result matches the F# compiler on the template, so the status reads `ok · compiled in browser` and Run, Revert and LLM Generate all work without a server. The interpreter covers the shader template and its DSL expressions, not arbitrary F# (helper functions, custom types); the full language needs the REPL server started by the configured Quarto preview (`project.preview.serve`) or by `./build.sh -t Repl`.
 
 A compile failure is a normal response, not an exception. The server replies `422` with the compiler output. The page prints it in the log panel and keeps the last good pipeline animating. Because the F# type checker is the shader's front end, the typical failure is a precise line like
 
@@ -62,24 +74,24 @@ A compile failure is a normal response, not an exception. The server replies `42
 The type 'float' is not compatible with type 'E'
 ```
 
-The message reads as "you wrote `time * 1.5` where the DSL operator wants an expression handle: write `time * (f 1.5)`". The server extracts diagnostics for the user file from the compiler output and returns them beside the raw log. The page can mark the offending line in the editor and list each item under the canvas. Clicking an item jumps the cursor to it. The device's `uncapturederror` handler catches WGSL-level mistakes, such as a renamed entry point or an unsupported construct, and adds them to the same list, labelled `webgpu`.
+The message reads as "you wrote `time * 1.5` where the DSL operator wants an expression handle: write `time * (f 1.5)`". The server extracts diagnostics for the user file from the compiler output and returns them beside the raw log. The page can mark the offending line in the editor and list each item under the canvas. Clicking an item jumps the cursor to it. The device's `uncapturederror` handler catches WGSL-level mistakes, such as a renamed entry point or an unsupported construct, and adds them to the same list, labelled `webgpu`. On the static path the interpreter returns `{ ok = false; error; line }`, and the page marks that line and lists the message the same way.
 
 The external preview server registers both `http://127.0.0.1:8896/` and `http://localhost:8896/` (using the port requested by Quarto). Either hostname serves the docs and REPL; for example, the REPL page is at `http://localhost:8896/samples/repl.html`.
 
 ## 4. The in-browser LLM
 
-The prompt field at the top of the page drives an in-browser LLM through Transformers.js on WebGPU (WASM fallback; add `?nofallback=1` to keep a WebGPU failure visible). The model list offers Qwen3.5-0.8B, 2B and 4B (`onnx-community/...-ONNX`, q4f16 text sessions — the vision encoder is not fetched) and, as the default, a Qwen3.5-0.8B LoRA fine-tune for this shader-edit task. The `thinking` toggle switches the chat template's reasoning mode; it is off for the LoRA model, which was trained that way.
+The prompt field at the top of the page drives an in-browser LLM through Transformers.js on WebGPU (WASM fallback; add `?nofallback=1` to keep a WebGPU failure visible). The model list offers Qwen3.5-0.8B (the default), 2B and 4B (`onnx-community/...-ONNX`, q4f16 text sessions — the vision encoder is not fetched). The `thinking` toggle switches the chat template's reasoning mode.
 
-Generate runs the same prompt as the offline harness (`repl/ai-prompt.json`, served at `/api/prompt` with a static `./ai-prompt.json` fallback): the model receives the current shader and the request, returns the complete edited file in one fenced block, and the host writes it into the editor, compiles it with the REPL server and swaps the pipeline. Replies without `let shader` are rejected and the last good shader stays on screen. The LoRA adapter was trained with `tools/ai-eval` on synthetic template edits (400 train / 48 valid, 40 LoRA steps, non-thinking): on the 21-case eval harness it passes 21/21 with no loops, against 15/21 for the base 0.8B in thinking mode and 8/21 in non-thinking mode. The merged model is re-quantized into the published ONNX `MatMulNBits` layout so the browser loads it like any other q4f16 checkpoint.
+Generate runs the same prompt as the offline harness (`repl/ai-prompt.json`, served at `/api/prompt` with a static `./ai-prompt.json` fallback): the model receives the current shader and the request, returns the complete edited file in one fenced block, and the host writes it into the editor, compiles it (with the REPL server or in the browser on a static host) and swaps the pipeline. Replies without `let shader` are rejected and the last good shader stays on screen. A Qwen3.5-0.8B LoRA adapter trained with `tools/ai-eval` on synthetic template edits (400 train / 48 valid, 40 LoRA steps, non-thinking) passes 21/21 on the 21-case eval harness with no loops, against 15/21 for the base 0.8B in thinking mode and 8/21 in non-thinking mode. The fine-tune lives in the local `.models/` cache served by `ReplServer`; it is not published on the Hugging Face hub, so the static page uses the public `onnx-community` models.
 
 ::: {.callout-note}
-## Static preview and the AI panel
-On a static host (GitHub Pages) the local `.models/` cache is not present. The LoRA model is not published on the Hugging Face hub, so the page falls back to `onnx-community/Qwen3.5-0.8B-ONNX` from the hub. The LLM still runs in the browser and its proposed F# is shown in the editor, but without the REPL server the edit cannot be compiled; run `./build.sh -t Repl` (or the configured Quarto preview) to compile it.
+## Static host and the AI panel
+On a static host (GitHub Pages) the local `.models/` cache is not present, so the page uses the public `onnx-community/Qwen3.5-0.8B-ONNX` model from the Hugging Face hub (the other stock models are selectable; a model that fails to load falls back to 0.8B). The LLM runs in the browser, writes the edited F# into the editor, and the page compiles and renders it with `ReplInterpreter.js`. No server is needed.
 :::
 
 ::: {.callout-warning}
 ## Safari
-Use Chrome or Chromium for the AI panel. On Safari the WebGPU prefill of the long shader prompt (about 2000 tokens) stalls and the tab stops responding; a short test prompt still works, and the editor, canvas and static preview work as long as Generate is not pressed. On Chrome the 0.8B LoRA loads in about 70 seconds, the prefill takes about 37 seconds and the full generation about 53 seconds (the first run also compiles the WebGPU shaders).
+Use Chrome or Chromium for the AI panel. On Safari the WebGPU prefill of the long shader prompt (about 2000 tokens) stalls and the tab stops responding; a short test prompt still works, and the editor, canvas and in-browser compile work as long as Generate is not pressed. On Chrome the 0.8B model loads in about 70 seconds, the prefill takes about 37 seconds and the full generation about 53 seconds (the first run also compiles the WebGPU shaders).
 :::
 
 ## 5. What to try
@@ -88,4 +100,4 @@ Use Chrome or Chromium for the AI panel. On Safari the WebGPU prefill of the lon
 - Move the attractor: replace `mouse` with a fixed `vec2E (f 0.5) (f 0.0)` in `d`, then restore it. The `host ()` panel shows why renamed uniforms stop being fed.
 - Rebuild the starry sky: the whole fragment body of `samples/shaders/StarryBackground.fs` compiles here as-is. Paste it into `fs_main` and add the missing uniforms with `m.Uniform`. The fractal sky then runs in the repl.
 - Break it on purpose: delete the `fs_main` entry. The frame freezes on the last good pipeline, and the log explains the validation error. Your edit stays intact.
-- Ask the in-browser model for a change in the prompt field (for example “make the bands swirl faster and tint them red”), then check the `llm reply` panel and the editor diff. In the static preview the generated F# lands in the editor and the status explains that compiling needs the local server.
+- Ask the in-browser model for a change in the prompt field (for example “make the bands swirl faster and tint them red”), then check the `llm reply` panel and the editor diff. On a static host the generated F# lands in the editor, compiles in the browser and swaps the pipeline like a manual edit.

@@ -1,7 +1,8 @@
 // ---------------------------------------------------------------------------
 // The live-repl shader. Edit this file (or the editor at
-// the Quarto preview origin and press Run: the repl server recompiles it with
-// `dotnet fable` in this project, and the page re-imports and re-renders.
+// the Quarto preview origin and press Run: with the repl server the file is
+// recompiled with `dotnet fable`; on a static host the page evaluates the same
+// F# with ReplInterpreter.fs, and the page re-renders either way.
 //
 // The contract with the host page (repl/ReplHost.fs):
 //   * `build () : string` returns the assembled WGSL; do not rename it.

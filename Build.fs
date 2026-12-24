@@ -149,7 +149,7 @@ Target.create "Docs" (fun _ ->
     // page, their projects, and the server itself.
     let replSrc = Path.Combine(siteDir, "tools", "Repl")
     Directory.CreateDirectory replSrc |> ignore
-    for f in [ "ReplShader.fs"; "ReplHost.fs"; "Repl.fsproj"; "ReplHost.fsproj" ] do
+    for f in [ "ReplShader.fs"; "ReplInterpreter.fs"; "ReplHost.fs"; "Repl.fsproj"; "ReplHost.fsproj" ] do
         File.Copy(Path.Combine(repoRoot, "repl", f), Path.Combine(replSrc, f), true)
     copyDir (Path.Combine(repoRoot, "tools/ReplServer")) (Path.Combine(siteDir, "tools", "ReplServer"))
     // Render inside the Quarto project (avoiding Quarto's outside-project

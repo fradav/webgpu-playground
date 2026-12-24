@@ -21,7 +21,7 @@
 - [x] Export the LoRA model to ONNX q4f16 (re-quantize `MatMulNBits` in place) and serve it from `.models/ai-eval/`
 - [x] Verify the full browser flow in Chrome: generate → compile → canvas render (`llm: done — shader live`)
 - [ ] Fix or work around Safari's WebGPU hang on the long shader prefill (Chrome is the supported browser for now)
-- [ ] Publish or bundle the LoRA ONNX model: it only exists in the local `.models/` cache, not on the Hugging Face hub
+- [ ] Publish the LoRA ONNX model to Hugging Face and offer it again in the REPL model list (the static page now defaults to the public `onnx-community/Qwen3.5-0.8B-ONNX`)
 - [ ] Rebuild the full site (`./build.sh -t Docs`) after the `repl.html` / `ai.js` changes and check the docs pages
 - [ ] Re-test Qwen3.5-2B and 4B in Chrome on the eval cases; keep them as optional models
 - [ ] Extend the eval cases and the training data beyond the fixed template (uniforms, freer prompts, other shader structures)
@@ -38,4 +38,4 @@
 - [x] Waterfall : wind and light sliders have no effect
 - [x] Flower : better interpolation of outlines/boundaries, too much staircase effect ![](flower-staircase.png)
 - [x] L-system : 3D only in Tree, and it goes only one axis, wind slider have no effect, put a reset view, a jitter slider, which at 0 gives the original formula
-- [ ] Repl : `llm: F# updated in the editor — compiling needs the local REPL server`, why it can’t be 100% statically served ?
+- [x] Repl : static hosts compile edits in the browser (`repl/ReplInterpreter.fs`, Fable-compiled, same WGSL and uniform layout); full F# still uses the optional `ReplServer`

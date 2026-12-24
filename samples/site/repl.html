@@ -80,17 +80,14 @@
 </head>
 <body>
 <div id="server-note">
-  Static preview: the shader is precompiled and the editor works, but compiling edits needs the REPL server.
-  Start the combined preview with <code>quarto preview samples/docs --no-browser --port 8896</code>,
-  or run <code>./build.sh -t Repl</code>.
+  Static page: shader edits compile and render in your browser (no server needed).
 </div>
 <div id="aibar" hidden>
   <textarea id="prompt" rows="2" placeholder="Describe a change to the shader, e.g. “make the bands swirl faster and tint them red” — ⌘/Ctrl+Enter to generate"></textarea>
   <div id="aicontrols">
     <select id="model" title="In-browser VLM (Transformers.js on WebGPU; weights downloaded once from Hugging Face)">
-      <option value="ai-eval/Qwen3.5-0.8B-LoRA-ONNX" selected>Qwen3.5 0.8B LoRA (shader edits)</option>
+      <option value="onnx-community/Qwen3.5-0.8B-ONNX" selected>Qwen3.5 0.8B</option>
       <option value="onnx-community/Qwen3.5-2B-ONNX">Qwen3.5 2B</option>
-      <option value="onnx-community/Qwen3.5-0.8B-ONNX">Qwen3.5 0.8B</option>
       <option value="onnx-community/Qwen3.5-4B-ONNX-OPT">Qwen3.5 4B</option>
     </select>
     <button id="generate" title="Ask the in-browser LLM to rewrite the shader, then compile and render it">Generate</button>
@@ -124,18 +121,10 @@
   </div>
 </div>
 <script type="module" src="./ui.js?v=10"></script>
-<script>
-// The LoRA adapter was trained in non-thinking mode; keep thinking off for it.
-var modelSel = document.getElementById("model");
-var thinkBox = document.getElementById("thinking");
-modelSel.addEventListener("change", function () {
-  if (modelSel.value.indexOf("LoRA") !== -1) thinkBox.checked = false;
-});
-</script>
 <script type="module">
   // The host probes /api/source: with the REPL server it compiles with Fable,
-  // without one (static preview, GitHub Pages) it renders the precompiled
-  // shader in ./repl/ReplShader.js and keeps the editor for reference.
+  // without one (static site, GitHub Pages) it compiles edits in the browser
+  // with ReplInterpreter.js.
   import("./js/ReplHost.js").catch(function (error) {
     const status = document.getElementById("status");
     status.textContent = "REPL host failed to load";
