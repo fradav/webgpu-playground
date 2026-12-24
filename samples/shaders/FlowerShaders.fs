@@ -225,7 +225,10 @@ let buildPost () : CModule =
         let s22 = m.Declare("s22", nval [ uv + texel * vec2E (f 1.0) (f 1.0) ])
         let gx = m.Declare("gx", (s20 + f 2.0 * s21 + s22) - (s00 + f 2.0 * s01 + s02))
         let gy = m.Declare("gy", (s02 + f 2.0 * s12 + s22) - (s00 + f 2.0 * s10 + s20))
-        let g = m.Declare("g", gx * gx + gy * gy)
+        // The offscreen colour/normal targets are supersampled 2x; a per-texel
+        // gradient is ~4x smaller in squared magnitude, so compensate before
+        // the linear downsample keeps the outline width and softens the edge.
+        let g = m.Declare("g", (gx * gx + gy * gy) * f 4.0)
         let edge = m.Declare("edge", smoothstep (f 0.0) (f 0.03) g * outline)
         let baseCol = m.Declare("baseCol", xyz (sampleLevel diffuseTexture diffuseSampler uv (f 0.0)))
         let lineColor = m.Declare("lineColor", vec3E (f 0.32) (f 0.12) (f 0.2))

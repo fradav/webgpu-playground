@@ -164,7 +164,7 @@ fn simStep(@builtin(global_invocation_id) gid : vec3u) {
     // then see *different* swirls and cannot align onto shared streamlines —
     // a common field is exactly what draws long white filaments.
     let off2 = vec2f(fract(seed * 41.3), fract(seed * 67.9)) * 5.0;
-    let cur = flow2(pos.xz + off2, sim.time);
+    let cur = flow2(pos.xz + off2, sim.time) + vec2f(sim.windAmp * 0.07, 0.0);
     let kk = min(1.0, sim.dt * (0.5 + 0.8 * fract(seed * 29.3)));
     v.x = v.x + (cur.x - v.x) * kk;
     v.z = v.z + (cur.y - v.z) * kk;
@@ -202,8 +202,8 @@ fn simStep(@builtin(global_invocation_id) gid : vec3u) {
   }
   v = v + sim.gravity * sim.dt * gFac;
   let gust = sim.windAmp * sin(sim.time * 0.7 + pos.y * 1.8);
-  v.x = v.x + (gust * 0.6 + sin(sim.time * 3.1 + pos.y * 6.0 + ph) * turbAmp) * sim.dt;
-  v.z = v.z + (gust * 0.25 + cos(sim.time * 2.3 - pos.y * 5.0 + ph * 1.7) * turbAmp * 0.7) * sim.dt;
+  v.x = v.x + (gust * 1.0 + sin(sim.time * 3.1 + pos.y * 6.0 + ph) * turbAmp) * sim.dt;
+  v.z = v.z + (gust * 0.35 + cos(sim.time * 2.3 - pos.y * 5.0 + ph * 1.7) * turbAmp * 0.7) * sim.dt;
   if (sp >= 0.85 && pos.y < sim.poolY + 1.2) {
     v.y = v.y + 1.5 * sim.dt; // mist lingers and rises in the impact cloud
   }
@@ -282,18 +282,20 @@ fn simStep(@builtin(global_invocation_id) gid : vec3u) {
 // WGSL: shared render uniforms (particles pipeline)
 // ---------------------------------------------------------------------------
 
-// Render uniform layout (48 floats = 192 bytes):
-//   view mat4x4 @0..15 | proj mat4x4 @16..31 | camPos @32..34
-//   time @36, pad @37, pad @38 (implicit gap to align16)
-//   lightView @40..42, lightPow @44
+// Render uniform layout (44 floats = 176 bytes):
+//   view mat4x4f @0..15 | proj mat4x4f @16..31 | camPos @32..34
+//   time @35, wind @36, pad0 @37, pad1 @38, pad2 @39
+//   lightView @40..42, lightPow @43
 let renderUniformsWGSL = """
 struct U {
   view : mat4x4f,
   proj : mat4x4f,
   camPos : vec3f,
   time : f32,
+  wind : f32,
   pad0 : f32,
   pad1 : f32,
+  pad2 : f32,
   lightView : vec3f,
   lightPow : f32,
 };
@@ -456,7 +458,8 @@ fn waveH(p : vec2f) -> f32 {
        + sin(p.x * 5.7 + p.y * 4.1 + t * 3.3) * 0.007
        + sin(p.x * 11.0 - p.y * 9.0 + t * 5.1) * 0.0030
        // Rings radiating from the impact point: the pool reacting to the fall.
-       + sin(r * 26.0 - t * 16.0) * 0.022 * exp(-r * 1.3);
+       + sin(r * 26.0 - t * 16.0) * 0.022 * exp(-r * 1.3)
+       + sin(p.x * 1.3 + p.y * 0.7 - t * 2.4 + u.wind * 0.6) * 0.004 * u.wind;
 }
 
 @fragment
@@ -470,7 +473,7 @@ fn fs_main(@location(0) w : vec3f) -> @location(0) vec4f {
   let V = normalize(u.camPos - w);
   let H = normalize(L + V);
   let nh = max(dot(nW, H), 0.0);
-  let spec = pow(nh, 110.0) * 1.6 + pow(nh, 22.0) * 0.22;
+  let spec = (pow(nh, 110.0) * 1.6 + pow(nh, 22.0) * 0.22) * (u.lightPow / 1.2);
   let fres = pow(1.0 - max(dot(nW, V), 0.0), 4.0);
   let deep = vec3f(0.016, 0.130, 0.250);
   let sky = vec3f(0.45, 0.62, 0.85);
@@ -518,9 +521,12 @@ struct VSOut {
 @vertex
 fn vs_main(@location(0) pos : vec3f, @location(1) nrm : vec3f) -> VSOut {
   var o : VSOut;
-  o.world = pos;
+  let sway = u.wind * (0.045 * sin(u.time * 1.4 + pos.y * 1.6)
+                     + 0.018 * sin(u.time * 2.9 + pos.y * 3.3));
+  let wpos = pos + vec3f(sway, 0.0, sway * 0.35);
+  o.world = wpos;
   o.nrm = nrm;
-  o.clip = u.proj * (u.view * vec4f(pos, 1.0));
+  o.clip = u.proj * (u.view * vec4f(wpos, 1.0));
   return o;
 }
 
@@ -555,9 +561,11 @@ fn fs_main(in : VSOut) -> @location(0) vec4f {
   let h = dot(w, horiz);
   let depth = clamp((w.y - Y0) / (Y1 - Y0), 0.0, 1.0);
   // Deeper water scrolls faster: the fall accelerates.
-  let vflow = w.y * 1.15 + u.time * (2.4 + (1.0 - depth) * 3.2);
+  let vflow = w.y * 1.15 + u.time * (2.4 + (1.0 - depth) * 3.2)
+            + u.wind * 0.35 * sin(u.time * 1.1 + w.y * 1.7);
   // UV warp so streaks meander instead of sliding like striped wallpaper.
-  let hW = h + 0.45 * vnoise(vec2f(h * 3.0, vflow * 0.7)) - 0.22;
+  let hW = h + 0.45 * vnoise(vec2f(h * 3.0, vflow * 0.7)) - 0.22
+         + 0.09 * u.wind * sin(u.time * 1.3 + w.y * 1.9);
   let s = streaks(hW, vflow);
   // Large slow mask: aerated patches vs clearer glassy water.
   let aerMask = 0.55 + 0.75 * vnoise(vec2f(h * 1.7 + 3.0, w.y * 0.9 - u.time * 0.55));
@@ -604,9 +612,10 @@ struct VSOut {
 fn vs_main(@location(0) corner : vec2f, @location(1) center : vec3f,
            @location(2) seed : f32) -> VSOut {
   var o : VSOut;
-  let c = center + vec3f(sin(u.time * 0.23 + seed * 17.0) * 0.28,
+  let windDrift = u.wind * 0.16 * sin(u.time * 0.45 + seed * 5.0);
+  let c = center + vec3f(sin(u.time * 0.23 + seed * 17.0) * 0.28 + windDrift,
                          sin(u.time * 0.17 + seed * 9.0) * 0.14,
-                         cos(u.time * 0.19 + seed * 23.0) * 0.28);
+                         cos(u.time * 0.19 + seed * 23.0) * 0.28 + windDrift * 0.35);
   let size = 0.55 + fract(seed * 7.13) * 0.55;
   let toCam = normalize(u.camPos - c);
   var right = cross(vec3f(0.0, 1.0, 0.0), toCam);
@@ -626,7 +635,8 @@ fn fs_main(in : VSOut) -> @location(0) vec4f {
   let r2 = dot(in.local, in.local);
   let base = max(0.0, 1.0 - r2);
   let a = base * base * (0.14 + 0.05 * sin(u.time * 0.7 + in.seed * 31.0));
-  let col = vec3f(0.62, 0.72, 0.82);
+  let lightGain = 0.25 + 0.75 * u.lightPow;
+  let col = vec3f(0.62, 0.72, 0.82) * lightGain;
   return vec4f(col * a, a);
 }
 """
@@ -806,9 +816,9 @@ let init () = task {
 
         // -- uniforms ----------------------------------------------------------
         let simData = Microsoft.FSharp.Collections.Array.init 16 (fun _ -> 0.f)
-        let renderData = Microsoft.FSharp.Collections.Array.init 48 (fun _ -> 0.f)
+        let renderData = Microsoft.FSharp.Collections.Array.init 44 (fun _ -> 0.f)
         let simBuf = makeBuffer device "sim" 64. (GPUBufferUsage.CopyDst ||| GPUBufferUsage.Uniform)
-        let renderBuf = makeBuffer device "render" 192. (GPUBufferUsage.CopyDst ||| GPUBufferUsage.Uniform)
+        let renderBuf = makeBuffer device "render" 176. (GPUBufferUsage.CopyDst ||| GPUBufferUsage.Uniform)
 
         // -- geometry -----------------------------------------------------------
         let quadData: float32[] = [| 0.f; 0.f; 1.f; 0.f; 0.f; 1.f; 1.f; 1.f |]
@@ -1217,9 +1227,10 @@ let init () = task {
             put renderData 0 view
             put renderData 16 proj
             put renderData 32 eye
-            renderData[36] <- float32 now
+            renderData[35] <- float32 now
+            renderData[36] <- float32 wind
             put renderData 40 (dirToView view lightWorld)
-            renderData[44] <- float32 light
+            renderData[43] <- float32 light
             device.queue.writeBuffer(renderBuf, 0., !!renderData)
 
             let enc = device.createCommandEncoder()

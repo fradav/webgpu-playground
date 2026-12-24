@@ -7,6 +7,7 @@ packages/
 nupkg/
 _site/
 .quarto/
+samples/docs/_render/
 repl/out/
 Aardvark.log
 .DS_Store

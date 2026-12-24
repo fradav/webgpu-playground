@@ -146,14 +146,20 @@ let buildLSystemBuild () : CModule =
 
     let angle = m.Uniform("angle", CType.f32)
     let threeD = m.Uniform("threeD", CType.f32)
+    let referenceJitter = m.Uniform("referenceJitter", CType.f32)
+    let jitter = m.Uniform("jitter", CType.f32)
 
     m.Compute("cs_main", 1, 1, 1, fun () ->
         // The host writes the expanded symbol count before this pass. The
         // same meta slot is replaced with the segment count for animate.
         let len = m.Declare("len", toI32 (storageAt meta (i 0)))
         let p = m.Declare("p", vec3E (f 0.0) (f startY) (f 0.0))
-        let minusAngle = m.Declare("minusAngle", angle * f minusFactor)
-        let plusAngle = m.Declare("plusAngle", angle * f plusFactor)
+        // The original tree uses its reference jitter; classic grammars use
+        // the canonical angles so their familiar shapes remain recognizable.
+        let minusAngle =
+            m.Declare("minusAngle", condE (gt referenceJitter (f 0.5)) (angle * f minusFactor) angle)
+        let plusAngle =
+            m.Declare("plusAngle", condE (gt referenceJitter (f 0.5)) (angle * f plusFactor) angle)
         let c0 = cos minusAngle
         let s0 = sin minusAngle
         let ox = m.Declare("ox", vec3E c0 s0 (f 0.0))
@@ -196,6 +202,19 @@ let buildLSystemBuild () : CModule =
 
         m.Add(m.ForVar("i2", i 0, len - i 1, fun iv ->
             let symbol = storageAt bufA iv
+            let jitterWave = sin (toF32 iv * f 1.37 + branchDepth * f 0.71)
+            let plusTurn = plusAngle * (f 1.0 + jitter * f 0.30 * jitterWave)
+            let minusTurn = minusAngle * (f 1.0 - jitter * f 0.25 * jitterWave)
+            // Deterministic per-symbol hash: 3D mode uses it to roll and tilt
+            // each branch and turn differently, instead of applying one
+            // constant rotation that turns every subtree into the same ribbon.
+            let seed = toF32 iv + branchDepth * f 17.0
+            let h1 = fract (sin (seed * f 12.9898) * f 43758.5453)
+            let h2 = fract (sin (seed * f 78.233) * f 24634.6345)
+            let h3 = fract (sin (seed * f 39.3467) * f 38534.1234)
+            let turnRoll = (h1 - f 0.5) * f 0.36
+            let branchRoll = (h3 - f 0.5) * f 1.2
+            let branchTilt = (h2 - f 0.5) * f 0.6
             let next = p + oy * segStep
             let drawAction =
                 m.Seq [
@@ -227,7 +246,10 @@ let buildLSystemBuild () : CModule =
                         ],
                         m.Nop)
                     m.If(gt threeD (f 0.5),
-                        assignOrientation (rotateX current (angle * f 0.5)), m.Nop)
+                        assignOrientation
+                            (rotateX
+                                (rotateY current branchRoll)
+                                branchTilt), m.Nop)
                 ]
             let popAction =
                 let saved = storageAt stack sp
@@ -240,8 +262,16 @@ let buildLSystemBuild () : CModule =
                 ]
             let actions =
                 [ sF, drawAction
-                  sPlus, assignOrientation (rotateZ current (f 0.0 - plusAngle))
-                  sMinus, assignOrientation (rotateZ current minusAngle)
+                  sPlus,
+                    assignOrientation
+                        (rotateY
+                            (rotateZ current (f 0.0 - plusTurn))
+                            (threeD * turnRoll))
+                  sMinus,
+                    assignOrientation
+                        (rotateY
+                            (rotateZ current minusTurn)
+                            (threeD * turnRoll))
                   sAmp, assignOrientation (rotateY current angle)
                   sCircumflex, assignOrientation (rotateY current (f 0.0 - angle))
                   sBackslash, assignOrientation (rotateX current angle)
@@ -348,16 +378,17 @@ let buildLSystemAnimate () : CModule =
                             (maxE (maxE (field "maxX" b - field "minX" b)
                                         (field "maxY" b - field "minY" b))
                                   (field "maxZ" b - field "minZ" b))
-                    let windAmt = ((wind * f 0.05) * treeSize) * sin (time * f 1.1)
+                    let windAmt = ((wind * f 0.16) * treeSize) * sin (time * f 1.1)
+                    let windZ = ((wind * f 0.07) * treeSize) * sin (time * f 0.8)
                     let hfA = clamp (f 0.0) (f 1.0) ((y a0 - field "minY" b) / treeSize)
                     let hfB = clamp (f 0.0) (f 1.0) ((y b0 - field "minY" b) / treeSize)
                     let perturbAmt = perturbation * f 0.035 * treeSize
                     let offsetA =
                         perturbationOffset minB treeSize time a0 * perturbAmt
-                        + vec3E (windAmt * hfA * hfA) (f 0.0) (f 0.0)
+                        + vec3E (windAmt * hfA * hfA) (f 0.0) (windZ * hfA * hfA)
                     let offsetB =
                         perturbationOffset minB treeSize time b0 * perturbAmt
-                        + vec3E (windAmt * hfB * hfB) (f 0.0) (f 0.0)
+                        + vec3E (windAmt * hfB * hfB) (f 0.0) (windZ * hfB * hfB)
                     let a = a0 + offsetA
                     let bPoint = b0 + offsetB
 

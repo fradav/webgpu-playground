@@ -16,7 +16,8 @@ type Preset =
       Axiom: string
       Rules: string
       Depth: int
-      Angle: float }
+      Angle: float
+      ReferenceJitter: bool }
 
 /// The original tree preset.
 let defaultPreset =
@@ -24,31 +25,62 @@ let defaultPreset =
       Axiom = defaultAxiom
       Rules = defaultRules
       Depth = 6
-      Angle = 22.0 }
+      Angle = 22.0
+      ReferenceJitter = true }
 
-/// Ready-to-use grammars. Recommended depths keep expansions within the demo limits.
+/// Ready-to-use grammars. The classic presets disable the reference tree's
+/// angle jitter so their canonical turns remain exact, and keep expansions
+/// within the demo limits.
 let presets =
     defaultPreset ::
         [ { Name = "Koch curve"
+            Axiom = "F"
+            Rules = "F=F+F--F+F"
+            Depth = 4
+            Angle = 60.0
+            ReferenceJitter = false }
+          { Name = "Koch snowflake"
             Axiom = "F--F--F"
             Rules = "F=F+F--F+F"
             Depth = 4
-            Angle = 60.0 }
-          { Name = "Koch snowflake"
-            Axiom = "F++F++F"
-            Rules = "F=F+F--F+F"
-            Depth = 4
-            Angle = 60.0 }
+            Angle = 60.0
+            ReferenceJitter = false }
           { Name = "Sierpinski triangle"
-            Axiom = "F+F+F"
-            Rules = "F=F-F+F"
-            Depth = 5
-            Angle = 60.0 }
-          { Name = "Hilbert curve"
-            Axiom = "L+F+L+F+L"
-            Rules = "L=F+L+F+L+F-F-L; R=F-R-F-R-F+F+R"
+            Axiom = "FXF--FF--FF"
+            Rules = "F=FF; X=--FXF++FXF++FXF--"
             Depth = 4
-            Angle = 90.0 }
+            Angle = 60.0
+            ReferenceJitter = false }
+          { Name = "Hilbert curve"
+            Axiom = "A"
+            Rules = "A=+BF-AFA-FB+; B=-AF+BFB+FA-"
+            Depth = 4
+            Angle = 90.0
+            ReferenceJitter = false }
+          { Name = "Dragon curve"
+            Axiom = "FX"
+            Rules = "X=X+YF+; Y=-FX-Y"
+            Depth = 7
+            Angle = 90.0
+            ReferenceJitter = false }
+          { Name = "Lévy C curve"
+            Axiom = "F"
+            Rules = "F=+F--F+"
+            Depth = 7
+            Angle = 45.0
+            ReferenceJitter = false }
+          { Name = "Bush"
+            Axiom = "F"
+            Rules = "F=FF+[+F-F-F]-[-F+F+F]"
+            Depth = 4
+            Angle = 22.5
+            ReferenceJitter = false }
+          { Name = "Koch island"
+            Axiom = "F+F+F+F"
+            Rules = "F=F+F-F-FF+F+F-F"
+            Depth = 4
+            Angle = 90.0
+            ReferenceJitter = false }
         ]
 
 let private entries (text: string) =

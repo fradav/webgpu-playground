@@ -29,6 +29,7 @@ let shaderSource () = Path.Combine(repoRoot, "repl", "ReplShader.fs")
 let replProject () = Path.Combine(repoRoot, "repl", "Repl.fsproj")
 let replOutDir () = Path.Combine(repoRoot, "repl", "out")
 let staticSiteDir () = Path.Combine(repoRoot, "_site")
+let docsRenderDir () = Path.Combine(repoRoot, "samples", "docs", "_render")
 let sourceSiteDir () = Path.Combine(repoRoot, "samples", "site")
 let hostJsDir () = Path.Combine(repoRoot, "_site", "samples", "js")
 
@@ -159,12 +160,16 @@ let private serveFile (root : string) (rel : string) (resp : HttpListenerRespons
         fs.CopyTo resp.OutputStream
         resp.Close()
 
-/// Serve an assembled site file, falling back to samples/site when the Repl
-/// target has run Fable but Docs has not assembled the HTML yet.
+/// Serve a rendered docs file first (quarto preview writes samples/docs/_render),
+/// then the assembled site, falling back to samples/site when the Repl target
+/// has run Fable but Docs has not assembled the HTML yet.
 let private serveStatic (rel : string) (resp : HttpListenerResponse) =
     let siteRel = rel.TrimStart('/')
+    let rendered = Path.Combine(docsRenderDir (), siteRel) |> resolveIndex
     let assembled = Path.Combine(staticSiteDir (), siteRel) |> resolveIndex
-    if File.Exists assembled then
+    if File.Exists rendered then
+        serveFile (docsRenderDir ()) siteRel resp
+    elif File.Exists assembled then
         serveFile (staticSiteDir ()) siteRel resp
     else
         let sourceRel =
@@ -198,8 +203,11 @@ let private handle (req : HttpListenerRequest) (resp : HttpListenerResponse) =
     try
         match req.HttpMethod, u with
         | "GET", "/" ->
-            let index = Path.Combine(staticSiteDir (), "index.html")
-            if File.Exists index then
+            let renderedIndex = Path.Combine(docsRenderDir (), "index.html")
+            let assembledIndex = Path.Combine(staticSiteDir (), "index.html")
+            if File.Exists renderedIndex then
+                serveFile (docsRenderDir ()) "index.html" resp
+            elif File.Exists assembledIndex then
                 serveFile (staticSiteDir ()) "index.html" resp
             else
                 redirect "/samples/repl.html" resp

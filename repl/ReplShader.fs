@@ -23,6 +23,7 @@
 //   * statements are flat: `m.Declare` once, then reuse the handle by name;
 //     expression sites use the symbolic operators (+, -, *, /).
 // ---------------------------------------------------------------------------
+
 module ReplShader
 
 open Wgsl

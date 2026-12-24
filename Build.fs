@@ -15,6 +15,7 @@ let sampleProjects =
     |> List.map (fun n -> Path.Combine(repoRoot, sprintf "samples/%s.fsproj" n))
 
 let siteDir = Path.Combine(repoRoot, "_site")
+let docsRenderDir = Path.Combine(repoRoot, "samples/docs/_render")
 let sampleJsDir = Path.Combine(siteDir, "samples/js")
 let replHostProject = Path.Combine(repoRoot, "repl/ReplHost.fsproj")
 let replProject = Path.Combine(repoRoot, "repl/Repl.fsproj")
@@ -151,7 +152,10 @@ Target.create "Docs" (fun _ ->
     for f in [ "ReplShader.fs"; "ReplHost.fs"; "Repl.fsproj"; "ReplHost.fsproj" ] do
         File.Copy(Path.Combine(repoRoot, "repl", f), Path.Combine(replSrc, f), true)
     copyDir (Path.Combine(repoRoot, "tools/ReplServer")) (Path.Combine(siteDir, "tools", "ReplServer"))
+    // Render inside the Quarto project (avoiding Quarto's outside-project
+    // output-dir warning), then merge the pages into the assembled site.
     run "quarto" "render samples/docs"
+    copyDir docsRenderDir siteDir
     for licenseFile in [ "LICENSE"; "LICENSE-CC-BY-4.0" ] do
         File.Copy(Path.Combine(repoRoot, licenseFile), Path.Combine(siteDir, licenseFile), true)
     Trace.log "Docs done")

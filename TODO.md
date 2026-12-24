@@ -35,3 +35,7 @@
 ## Various 
 - [x] Put proper LICENSE on all sites : CC-by-4
 - [x] Add HDR rendering to the starry night sample
+- [x] Waterfall : wind and light sliders have no effect
+- [x] Flower : better interpolation of outlines/boundaries, too much staircase effect ![](flower-staircase.png)
+- [x] L-system : 3D only in Tree, and it goes only one axis, wind slider have no effect, put a reset view, a jitter slider, which at 0 gives the original formula
+- [ ] Repl : `llm: F# updated in the editor — compiling needs the local REPL server`, why it can’t be 100% statically served ?

@@ -141,7 +141,7 @@ def main() -> int:
         w = sf.get_tensor(key).astype(np.float32)
         packed, scales, zp = quantize(w)
         old_q = inits[base_name + "_weight_quant"]
-        n, nb, g = old_q.dims
+        n, nb, _ = old_q.dims
         if w.shape != (n, nb * GROUP_SIZE):
             raise SystemExit(f"shape mismatch for {key}: merged {w.shape}, onnx {(n, nb * GROUP_SIZE)}")
         replace_initializer(model, base_name + "_weight_quant", packed)

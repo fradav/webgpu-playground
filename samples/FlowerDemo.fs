@@ -27,6 +27,9 @@ let segments = 100
 /// Small outward offset of the front sheet (three.js `thickness = 0.0005`,
 /// bumped slightly so the depth test reliably picks the right sheet).
 let thickness = 0.0012
+/// Supersample the offscreen colour/normal targets; the post pass downsamples
+/// them with the linear sampler, which anti-aliases the Sobel outline.
+let renderScale = 2.0
 
 // ---------------------------------------------------------------------------
 // lil-gui binding (minimal surface, as in the other demos)
@@ -429,10 +432,12 @@ let init () = task {
             device.createSampler d
 
         // -- render targets (recreated on resize) ------------------------------
+        let mutable renderWidth = 1
+        let mutable renderHeight = 1
         let makeView (label: string) (fmt: GPUTextureFormat) (usage: GPUTextureUsageFlags) =
             let d = createEmpty<GPUTextureDescriptor>
             d.label <- Some label
-            d.size <- U2.Case1 [| float canvas.width; float canvas.height; 1. |]
+            d.size <- U2.Case1 [| float renderWidth; float renderHeight; 1. |]
             d.format <- fmt
             d.usage <- usage
             (device.createTexture d).createView()
@@ -441,6 +446,8 @@ let init () = task {
         let mutable depthView : GPUTextureView option = None
         let mutable postBG : GPUBindGroup option = None
         let rebuildTargets () =
+            renderWidth <- max 1 (int (float canvas.width * renderScale))
+            renderHeight <- max 1 (int (float canvas.height * renderScale))
             colorView <-
                 Some (makeView "flower-color" format
                         (GPUTextureUsage.RenderAttachment ||| GPUTextureUsage.TextureBinding))
@@ -459,9 +466,10 @@ let init () = task {
                               entry 4. (U6.Case1 postSampler) ]
             postBG <- Some (device.createBindGroup d)
             // The Sobel kernel needs one texel in UV units, so it follows the
-            // canvas size (the generated shader reads it from the uniform block).
-            postData.[offTexel] <- 1.f / float32 canvas.width
-            postData.[offTexel + 1] <- 1.f / float32 canvas.height
+            // supersampled offscreen size (the generated shader reads it from
+            // the uniform block).
+            postData.[offTexel] <- 1.f / float32 renderWidth
+            postData.[offTexel + 1] <- 1.f / float32 renderHeight
             device.queue.writeBuffer(postBuf, 0., !!postData)
         rebuildTargets ()
         window.addEventListener("resize", fun (_: Event) ->

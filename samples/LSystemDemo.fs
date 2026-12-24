@@ -292,6 +292,8 @@ let init () = task {
         guiParams?rules <- defaultPreset.Rules
         guiParams?depth <- float defaultPreset.Depth
         guiParams?angle <- defaultPreset.Angle
+        guiParams?referenceJitter <- defaultPreset.ReferenceJitter
+        guiParams?jitter <- 0.0
         guiParams?threeD <- false
         guiParams?growth <- 1.0
         guiParams?wind <- 0.55
@@ -321,6 +323,14 @@ let init () = task {
             addSlider gui guiParams "angle" 5. 90. 1.
             |> named "angle (°)"
             |> onChangeUnit markRebuild
+        let referenceJitterControl =
+            addControl gui guiParams "referenceJitter"
+            |> named "reference factors"
+            |> onChangeUnit markRebuild
+        let jitterControl =
+            addSlider gui guiParams "jitter" 0. 1. 0.01
+            |> named "jitter"
+            |> onChangeUnit markRebuild
 
         let presetNames =
             LSystemGrammar.presets
@@ -335,10 +345,14 @@ let init () = task {
                 guiParams?rules <- preset.Rules
                 guiParams?depth <- float preset.Depth
                 guiParams?angle <- preset.Angle
+                guiParams?referenceJitter <- preset.ReferenceJitter
+                guiParams?jitter <- 0.0
                 updateDisplay axiomControl
                 updateDisplay rulesControl
                 updateDisplay depthControl
                 updateDisplay angleControl
+                updateDisplay referenceJitterControl
+                updateDisplay jitterControl
                 rebuildRequested <- true
                 resetGrowth <- true
             | None -> ()
@@ -375,6 +389,8 @@ let init () = task {
             panY <- 0.0
             guiParams?zoom <- 1.0
             updateDisplay zoomControl
+        guiParams?resetView <- (fun () -> resetCamera ())
+        addControl gui guiParams "resetView" |> named "reset view" |> ignore
 
         setCursor canvas "grab"
         canvas.addEventListener("pointerdown", fun (e: Event) ->
@@ -454,6 +470,8 @@ let init () = task {
             let targetGrowth : float = guiParams?growth
             let depth : int = int (float guiParams?depth)
             let angleDeg : float = guiParams?angle
+            let referenceJitter : bool = guiParams?referenceJitter
+            let jitter : float = guiParams?jitter
             let threeD : bool = guiParams?threeD
             let wind : float = guiParams?wind
             let perturbation : float = guiParams?perturbation
@@ -467,6 +485,8 @@ let init () = task {
             if abs (targetGrowth - currentGrowth) < 0.001 then currentGrowth <- targetGrowth
 
             setField buildData buildFields "angle" (float32 (angleDeg * Math.PI / 180.0))
+            setField buildData buildFields "referenceJitter" (if referenceJitter then 1.0f else 0.0f)
+            setField buildData buildFields "jitter" (float32 jitter)
             setField buildData buildFields "threeD" (if threeD then 1.0f else 0.0f)
             device.queue.writeBuffer(buildParamsBuf, 0., !!buildData)
 

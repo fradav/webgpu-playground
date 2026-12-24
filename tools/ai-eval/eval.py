@@ -120,6 +120,7 @@ def compile_and_build(header: str, code: str, base_source: str) -> dict:
             capture_output=True,
             text=True,
             timeout=240,
+            check=False,
         )
         if p.returncode != 0:
             return {"ok": False, "stage": "compile", "log": (p.stdout + p.stderr)[-2000:]}
@@ -141,6 +142,7 @@ def compile_and_build(header: str, code: str, base_source: str) -> dict:
         capture_output=True,
         text=True,
         timeout=60,
+        check=False,
     )
     if r.returncode != 0:
         return {"ok": False, "stage": "build", "log": r.stderr[-2000:]}

@@ -210,7 +210,7 @@ def render(slots: dict) -> str:
 
 
 def rand_value(rng: random.Random, lo: float, hi: float, step: float) -> float:
-    n = int(round((hi - lo) / step))
+    n = round((hi - lo) / step)
     return round(lo + rng.randint(0, n) * step, 3)
 
 
