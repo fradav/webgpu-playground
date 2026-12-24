@@ -91,7 +91,7 @@ On a static host (GitHub Pages) the local `.models/` cache is not present, so th
 
 ::: {.callout-warning}
 ## Safari
-Use Chrome or Chromium for the AI panel. On Safari the WebGPU prefill of the long shader prompt (about 2000 tokens) stalls and the tab stops responding; a short test prompt still works, and the editor, canvas and in-browser compile work as long as Generate is not pressed. On Chrome the 0.8B model loads in about 70 seconds, the prefill takes about 37 seconds and the full generation about 53 seconds (the first run also compiles the WebGPU shaders).
+Use Chrome or Chromium for the AI panel. On Safari the WebGPU prefill of the long shader prompt (about 2000 tokens) stalls and the tab stops responding; a short test prompt still works, and the editor, canvas and in-browser compile work as long as Generate is not pressed. On Chrome, with the weights cached, the 0.8B model's prefill takes about 70 seconds and the full generation about 30 seconds; the first run also downloads the weights (about 580 MB) and compiles the WebGPU shaders.
 :::
 
 ## 5. What to try
