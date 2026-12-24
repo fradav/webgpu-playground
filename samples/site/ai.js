@@ -8,11 +8,11 @@
 // The model weights are downloaded from Hugging Face on first use and cached
 // by the browser; inference runs locally (WebGPU when available).
 //
-// The default model is onnx-community/Qwen3.5-0.8B-ONNX, public on the
-// Hugging Face hub. The Qwen3.5-0.8B LoRA fine-tune for this shader-edit task
-// (built by tools/ai-eval) is served from the local .models/ cache by the REPL
-// server and is not published on the hub. The stock onnx-community
-// Qwen3.5-2B/0.8B/4B-ONNX models (native VLMs, q4f16 text sessions only — the
+// The default model is fradav/Qwen3.5-0.8B-LoRA-ONNX, a Qwen3.5-0.8B LoRA
+// fine-tune for this shader-edit task (trained non-thinking; built by
+// tools/ai-eval) published on the Hugging Face hub and also served from the
+// local .models/ cache by the REPL server. The stock onnx-community
+// Qwen3.5-0.8B/2B/4B-ONNX models (native VLMs, q4f16 text sessions only — the
 // vision encoder is not fetched) are also offered. enable_thinking=false keeps
 // the chat template in its fast non-thinking mode.
 

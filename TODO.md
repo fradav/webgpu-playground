@@ -21,7 +21,7 @@
 - [x] Export the LoRA model to ONNX q4f16 (re-quantize `MatMulNBits` in place) and serve it from `.models/ai-eval/`
 - [x] Verify the full browser flow in Chrome: generate → compile → canvas render (`llm: done — shader live`)
 - [ ] Fix or work around Safari's WebGPU hang on the long shader prefill (Chrome is the supported browser for now)
-- [ ] Publish the LoRA ONNX model to Hugging Face and offer it again in the REPL model list (the static page now defaults to the public `onnx-community/Qwen3.5-0.8B-ONNX`)
+- [x] Publish the LoRA ONNX model to Hugging Face (`fradav/Qwen3.5-0.8B-LoRA-ONNX`) and restore it as the REPL default
 - [x] Rebuild the full site (`./build.sh -t Docs`) after the `repl.html` / `ai.js` changes and check the docs pages
 - [ ] Re-test Qwen3.5-2B and 4B in Chrome on the eval cases; keep them as optional models
 - [ ] Extend the eval cases and the training data beyond the fixed template (uniforms, freer prompts, other shader structures)
