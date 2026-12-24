@@ -133,7 +133,7 @@ def main() -> int:
     ap.add_argument("--lr", type=float, default=1e-4)
     ap.add_argument("--rank", type=int, default=16)
     ap.add_argument("--alpha", type=float, default=32.0)
-    ap.add_argument("--max-len", type=int, default=3200)
+    ap.add_argument("--max-len", type=int, default=4096)
     ap.add_argument("--thinking", choices=["on", "off"], default="on")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--log-every", type=int, default=5)
@@ -160,21 +160,54 @@ def main() -> int:
     def load_split(name: str):
         p = data_dir / f"{name}.jsonl"
         if not p.exists():
-            return []
+            return [], 0
         rows = [json.loads(l) for l in p.read_text().splitlines() if l.strip()]
         out = []
+        truncated = 0
         for r in rows:
             ids, n = encode(tok, r["messages"], thinking)
             if len(ids) > args.max_len:
+                # Cutting the assistant tail drops the closing fence and the
+                # end-of-turn token, and the model then never learns to stop.
+                truncated += 1
                 ids = ids[: args.max_len]
                 n = min(n, args.max_len)
             labels = [-100] * n + ids[n:]
-            out.append((torch.tensor(ids, dtype=torch.long), torch.tensor(labels, dtype=torch.long)))
+            out.append((ids, labels))
+        return out, truncated
+
+    raw_train, train_truncated = load_split("train")
+    raw_valid, valid_truncated = load_split("valid")
+    raw_valid = raw_valid[: args.val_limit]
+    # Pad every example to one fixed length: the MPS caching allocator keeps a
+    # buffer per distinct shape, so varying sequence lengths accumulate memory
+    # until the machine swaps.
+    pad_id = tok.pad_token_id if tok.pad_token_id is not None else tok.eos_token_id
+    pad_len = max(len(ids) for ids, _ in raw_train + raw_valid)
+    pad_len = ((pad_len + 63) // 64) * 64
+
+    def pad(examples):
+        out = []
+        for ids, labels in examples:
+            mask = [1] * len(ids) + [0] * (pad_len - len(ids))
+            ids = ids + [pad_id] * (pad_len - len(ids))
+            labels = labels + [-100] * (pad_len - len(labels))
+            out.append(
+                (
+                    torch.tensor(ids, dtype=torch.long),
+                    torch.tensor(labels, dtype=torch.long),
+                    torch.tensor(mask, dtype=torch.long),
+                )
+            )
         return out
 
-    train = load_split("train")
-    valid = load_split("valid")[: args.val_limit]
-    print(f"loaded {len(train)} train, {len(valid)} valid examples (thinking={args.thinking})", flush=True)
+    train = pad(raw_train)
+    valid = pad(raw_valid)
+    print(
+        f"loaded {len(train)} train, {len(valid)} valid examples (thinking={args.thinking}, pad-len={pad_len})"
+        + (f"; WARNING {train_truncated} train / {valid_truncated} valid truncated at max-len={args.max_len}" if train_truncated or valid_truncated else ""),
+        flush=True,
+    )
 
     from peft import LoraConfig, PeftModel, get_peft_model
 
@@ -193,10 +226,11 @@ def main() -> int:
         peft_model = get_peft_model(model, lcfg)
         peft_model.print_trainable_parameters()
 
-    def batch_loss(ids: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
+    def batch_loss(ids: torch.Tensor, labels: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
         ids = ids.unsqueeze(0).to(device)
         labels = labels.unsqueeze(0).to(device)
-        return peft_model(input_ids=ids, labels=labels).loss
+        mask = mask.unsqueeze(0).to(device)
+        return peft_model(input_ids=ids, attention_mask=mask, labels=labels).loss
 
     if not args.merge_only_adapter:
         params = [p for p in peft_model.parameters() if p.requires_grad]
@@ -214,9 +248,9 @@ def main() -> int:
             opt.zero_grad()
             step_loss = 0.0
             for _ in range(args.grad_accum):
-                ids, labels = train[idx % len(train)]
+                ids, labels, mask = train[idx % len(train)]
                 idx += 1
-                loss = batch_loss(ids, labels) / args.grad_accum
+                loss = batch_loss(ids, labels, mask) / args.grad_accum
                 loss.backward()
                 step_loss += float(loss.item())
                 tokens_seen += len(ids)
@@ -233,7 +267,7 @@ def main() -> int:
             if step % args.val_every == 0 and valid:
                 peft_model.eval()
                 with torch.no_grad():
-                    vl = sum(float(batch_loss(i, l).item()) for i, l in valid) / len(valid)
+                    vl = sum(float(batch_loss(i, l, m).item()) for i, l, m in valid) / len(valid)
                 print(f"  valid loss {vl:.4f}", flush=True)
                 peft_model.train()
             if step % args.save_every == 0 or step == args.iters:

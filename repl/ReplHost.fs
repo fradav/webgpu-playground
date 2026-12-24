@@ -188,6 +188,12 @@ let private withHeader (header : string) (code : string) =
         header.TrimEnd() + "\n\n" + trimmed
     else code
 
+/// Collapse whitespace so a reply that only reformats the file still counts as
+/// unchanged.
+let private normalizeSource (s : string) =
+    s.Replace("\r\n", "\n").Split([| ' '; '\t'; '\n' |], StringSplitOptions.RemoveEmptyEntries)
+    |> String.concat " "
+
 // ---------------------------------------------------------------------------
 // WebGPU host
 // ---------------------------------------------------------------------------
@@ -517,7 +523,11 @@ let private init () = task {
                     generateBtn?disabled <- true
                     try
                         aiStatus false "llm: loading module…"
-                        let! ai = importJs (resolveUrl "./ai.js")
+                        let! ai = importJs (resolveUrl "./ai.js?v=2")
+                        // The REPL server serves the local .models/ cache at /models/;
+                        // a static host downloads the model from the Hugging Face hub.
+                        if not (isNull (ai?setLocalModels)) then
+                            ignore (ai?setLocalModels(serverMode))
                         let modelId = string ((el "model")?value)
                         aiStatus false (sprintf "llm: loading %s…" modelId)
                         let onProgress (msg : string) =
@@ -549,12 +559,17 @@ let private init () = task {
                             // write a non-shader reply over the editor.
                             aiStatus true "llm: reply had no shader code — last good shader kept"
                         else
-                            cm?setValue (withHeader header code) |> ignore
+                            let candidate = withHeader header code
                             ignore ((el "aireply-details")?setAttribute("open", ""))
-                            aiStatus false "llm: done — compiling…"
-                            let! ok = run ()
-                            if ok then aiStatus false "llm: done — shader live"
-                            else aiStatus true "llm: compile failed — last good shader kept"
+                            if normalizeSource candidate = normalizeSource (string (cm?getValue ())) then
+                                aiStatus true "llm: reply unchanged — last good shader kept"
+                                appendLog "LLM: the model returned the shader unchanged; try a more specific request."
+                            else
+                                cm?setValue candidate |> ignore
+                                aiStatus false "llm: done — compiling…"
+                                let! ok = run ()
+                                if ok then aiStatus false "llm: done — shader live"
+                                else aiStatus true "llm: compile failed — last good shader kept"
                     with e ->
                         aiStatus true ("llm: " + string e.Message)
                         appendLog ("LLM: " + string e.Message)

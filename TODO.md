@@ -14,17 +14,20 @@
 - [x] Assemble and validate the WGSL with `Wgsl.Backend.Assemble.assemble`, display the result on the canvas
 - [x] On error, keep the last valid shader displayed and present the diagnostics in the page (also reject replies without `let shader`)
 - [x] Share the prompt between the page and the offline harness (`repl/ai-prompt.json`)
-- [x] Offline eval harness (`tools/ai-eval`): 21 cases, extract → Fable compile → node build → regex checks
+- [x] Offline eval harness (`tools/ai-eval`): 27 cases, extract → Fable compile → node build → regex checks
 - [x] Evaluate Qwen3.5-0.8B baseline: thinking off 8/21, thinking on 15/21 (loops on hard cases)
 - [x] Try weight-space programming on Qwen3.5-0.8B (published edit and weaker α variants): negative, dropped
-- [x] Synthetic edit dataset (400 train / 48 valid) + PyTorch/MPS LoRA fine-tune → 21/21, 0 loops (thinking off)
+- [x] Synthetic edit dataset (240 train / 48 valid, 21 edit kinds incl. gradients, named colors, combined and free-form edits) + PyTorch/MPS LoRA fine-tune → 27/27, 0 loops (thinking off)
 - [x] Export the LoRA model to ONNX q4f16 (re-quantize `MatMulNBits` in place) and serve it from `.models/ai-eval/`
 - [x] Verify the full browser flow in Chrome: generate → compile → canvas render (`llm: done — shader live`)
 - [ ] Fix or work around Safari's WebGPU hang on the long shader prefill (Chrome is the supported browser for now)
 - [x] Publish the LoRA ONNX model to Hugging Face (`fradav/Qwen3.5-0.8B-LoRA-ONNX`) and restore it as the REPL default
+- [x] Publish the gradient/free-form retrain as revision `v2` (cache-busting: browsers cached `resolve/main` weights) and pass `revision` from `ai.js`
+- [x] Make the static page truly server-free: local `.models/` lookup only when the REPL server answers `/api/source`
 - [x] Rebuild the full site (`./build.sh -t Docs`) after the `repl.html` / `ai.js` changes and check the docs pages
 - [ ] Re-test Qwen3.5-2B and 4B in Chrome on the eval cases; keep them as optional models
-- [ ] Extend the eval cases and the training data beyond the fixed template (uniforms, freer prompts, other shader structures)
+- [x] Extend the eval cases and the training data beyond the fixed template: gradients, named colors, combined two-slot edits, free-form multi-edit requests
+- [ ] Extend beyond the fixed template: uniforms, new shader structures, arbitrary new expressions
 - [ ] Later: automated visual evaluation (fixed scene/time/camera, image or metric comparison)
 
 ## Generic L-Systen 

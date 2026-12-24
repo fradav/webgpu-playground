@@ -21,18 +21,29 @@ let generator = null;
 let loadedModel = null;
 let loadedDevice = null;
 let loadedRequest = null;
+let localModels = false;
 
 // Public hub fallback when a selected model cannot be loaded (missing local
 // cache entry, repo not on the hub, or a device failure).
 const FALLBACK_MODEL = "onnx-community/Qwen3.5-0.8B-ONNX";
 
+// Model weights are published on a revision so browsers that cached an older
+// revision (the browser Cache API keys by request URL) fetch the new weights.
+const MODEL_REVISIONS = {
+  "fradav/Qwen3.5-0.8B-LoRA-ONNX": "v2",
+};
+
+// Only the REPL server serves the local .models/ cache at /models/; on a
+// static host (GitHub Pages) skip it and download from the Hugging Face hub.
+export function setLocalModels(enabled) {
+  localModels = !!enabled;
+}
+
 async function library() {
   if (!transformers) {
     transformers = await import(new URL("./vendor/transformers/transformers.min.js", import.meta.url).href);
-    // Prefer a local model cache served by the REPL server at /models/;
-    // missing files (404) fall back to the Hugging Face hub.
-    transformers.env.allowLocalModels = true;
-    transformers.env.localModelPath = "/models/";
+    transformers.env.allowLocalModels = localModels;
+    if (localModels) transformers.env.localModelPath = "/models/";
   }
   return transformers;
 }
@@ -95,17 +106,20 @@ async function hasWebGpu() {
 
 async function loadPipeline(lib, modelId, attempts, onProgress) {
   const report = throttledProgress(onProgress);
+  const revision = MODEL_REVISIONS[modelId];
   let lastError = null;
   for (const attempt of attempts) {
     try {
-      const gen = await lib.pipeline("text-generation", modelId, {
+      const options = {
         device: attempt.device,
         dtype: attempt.dtype,
         progress_callback: (r) => {
           const text = progressText(r);
           if (text) report(text);
         },
-      });
+      };
+      if (revision) options.revision = revision;
+      const gen = await lib.pipeline("text-generation", modelId, options);
       return { gen, device: attempt.device };
     } catch (e) {
       lastError = e;

@@ -18,4 +18,6 @@ tools/ai-eval/dataset/
 tools/ai-eval/results/
 tools/ai-eval/lora-adapter/
 tools/ai-eval/lora-adapter-off/
+tools/ai-eval/lora-adapter*/**
+__pycache__/
 samples/site/vendor/transformers/transformers.min.js

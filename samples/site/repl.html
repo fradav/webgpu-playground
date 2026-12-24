@@ -134,7 +134,7 @@ modelSel.addEventListener("change", function () {
   // The host probes /api/source: with the REPL server it compiles with Fable,
   // without one (static site, GitHub Pages) it compiles edits in the browser
   // with ReplInterpreter.js.
-  import("./js/ReplHost.js").catch(function (error) {
+  import("./js/ReplHost.js?v=2").catch(function (error) {
     const status = document.getElementById("status");
     status.textContent = "REPL host failed to load";
     status.classList.add("bad");

@@ -122,5 +122,46 @@
     "id": "natural_slow_blue",
     "request": "Slow the animation down and shift the palette toward blue.",
     "natural": true
+  },
+  {
+    "id": "gradient_palette",
+    "request": "Replace the cosine palette by a gradient.",
+    "must": ["let col = m\\.Declare\\(\"col\"", "(x ndc|y ndc|length p|lerp)"],
+    "must_not": ["sin t", "sin \\(t", "2\\.094", "4\\.189"]
+  },
+  {
+    "id": "gradient_horizontal",
+    "request": "Replace the `col` cosine palette with a horizontal gradient.",
+    "must": ["let col = m\\.Declare\\(\"col\"", "x ndc"],
+    "must_not": ["sin t", "sin \\(t", "2\\.094", "4\\.189"]
+  },
+  {
+    "id": "gradient_vertical",
+    "request": "Replace the `col` cosine palette with a vertical gradient.",
+    "must": ["let col = m\\.Declare\\(\"col\"", "y ndc"],
+    "must_not": ["sin t", "sin \\(t", "2\\.094", "4\\.189"]
+  },
+  {
+    "id": "gradient_radial",
+    "request": "Replace the cosine palette with a radial gradient.",
+    "must": ["let col = m\\.Declare\\(\"col\"", "length p"],
+    "must_not": ["sin t", "sin \\(t", "2\\.094", "4\\.189"]
+  },
+  {
+    "id": "gradient_colors",
+    "request": "Replace the cosine palette with a gradient from blue to orange.",
+    "must": [
+      "let col = m\\.Declare\\(\"col\"",
+      "lerp",
+      "vec3E \\(f 0\\.0\\) \\(f 0\\.0\\) \\(f 1\\.0\\)",
+      "vec3E \\(f 1\\.0\\) \\(f 0\\.5\\) \\(f 0\\.0\\)"
+    ],
+    "must_not": ["sin t", "sin \\(t", "2\\.094", "4\\.189"]
+  },
+  {
+    "id": "solid_red",
+    "request": "Replace the cosine palette with the solid color red.",
+    "must": ["let col = m\\.Declare\\(\"col\"", "vec3E \\(f 1\\.0\\) \\(f 0\\.0\\) \\(f 0\\.0\\)"],
+    "must_not": ["sin t", "sin \\(t", "2\\.094", "4\\.189"]
   }
 ]

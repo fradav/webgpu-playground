@@ -193,6 +193,19 @@ SLOT_REQUESTS = {
 
 UNIFORM_NAMES = ["speed", "intensity", "phase", "scale", "offset", "gain", "bias", "hue", "saturation", "glowStrength"]
 
+COLORS = {
+    "red": (1.0, 0.0, 0.0),
+    "green": (0.0, 1.0, 0.0),
+    "blue": (0.0, 0.0, 1.0),
+    "orange": (1.0, 0.5, 0.0),
+    "yellow": (1.0, 1.0, 0.0),
+    "purple": (0.5, 0.0, 1.0),
+    "cyan": (0.0, 1.0, 1.0),
+    "white": (1.0, 1.0, 1.0),
+    "black": (0.0, 0.0, 0.0),
+    "pink": (1.0, 0.4, 0.7),
+}
+
 
 def fmt(x: float) -> str:
     s = f"{x:.3f}".rstrip("0")
@@ -332,9 +345,8 @@ def no_vignette(rng: random.Random, slots: dict):
     return request, body.replace(old, new, 1)
 
 
-def const_color(rng: random.Random, slots: dict):
-    r, g, b = (rand_value(rng, 0.0, 1.0, 0.05) for _ in range(3))
-    old_block = (
+def col_old_block(slots: dict) -> str:
+    return (
         "        let col =\n"
         '            m.Declare("col",\n'
         "                vec3E\n"
@@ -342,14 +354,178 @@ def const_color(rng: random.Random, slots: dict):
         f"                    (f 0.5 + f 0.5 * sin (t + f {fmt(slots['pal1'])}))\n"
         f"                    (f 0.5 + f 0.5 * sin (t + f {fmt(slots['pal2'])})))"
     )
+
+
+def replace_col(slots: dict, new_block: str) -> str:
+    body = render(slots)
+    old_block = col_old_block(slots)
+    assert old_block in body
+    return body.replace(old_block, new_block, 1)
+
+
+def const_color(rng: random.Random, slots: dict):
+    r, g, b = (rand_value(rng, 0.0, 1.0, 0.05) for _ in range(3))
     new_block = (
         "        let col =\n"
         f'            m.Declare("col", vec3E (f {fmt(r)}) (f {fmt(g)}) (f {fmt(b)}))'
     )
     request = f"Replace the whole `col` cosine palette with the constant color `vec3E (f {fmt(r)}) (f {fmt(g)}) (f {fmt(b)})`."
-    body = render(slots)
-    assert old_block in body
-    return request, body.replace(old_block, new_block, 1)
+    return request, replace_col(slots, new_block)
+
+
+def palette_gradient_h(rng: random.Random, slots: dict):
+    request = rng.choice([
+        "Replace the cosine palette by a gradient.",
+        "replace the cosine palette by a gradient",
+        "replace the cosine palette with a gradient",
+        "Replace the cosine palette by a horizontal gradient.",
+        "Replace the `col` cosine palette with a horizontal gradient.",
+        "Use a horizontal gradient instead of the cosine palette.",
+    ])
+    new_block = (
+        "        let col =\n"
+        '            m.Declare("col",\n'
+        "                vec3E\n"
+        "                    (f 0.5 + f 0.5 * x ndc)\n"
+        "                    (f 0.35 + f 0.15 * x ndc)\n"
+        "                    (f 0.65 - f 0.35 * x ndc))"
+    )
+    return request, replace_col(slots, new_block)
+
+
+def palette_gradient_v(rng: random.Random, slots: dict):
+    request = rng.choice([
+        "Replace the cosine palette by a vertical gradient.",
+        "replace the cosine palette by a vertical gradient",
+        "Replace the `col` cosine palette with a vertical gradient.",
+        "Use a vertical gradient instead of the cosine palette.",
+    ])
+    new_block = (
+        "        let col =\n"
+        '            m.Declare("col",\n'
+        "                vec3E\n"
+        "                    (f 0.5 + f 0.5 * y ndc)\n"
+        "                    (f 0.45 - f 0.25 * y ndc)\n"
+        "                    (f 0.35 + f 0.35 * y ndc))"
+    )
+    return request, replace_col(slots, new_block)
+
+
+def palette_gradient_radial(rng: random.Random, slots: dict):
+    request = rng.choice([
+        "Replace the cosine palette by a radial gradient.",
+        "replace the cosine palette by a radial gradient",
+        "Replace the `col` cosine palette with a radial gradient.",
+        "Use a radial gradient instead of the cosine palette.",
+    ])
+    new_block = (
+        "        let col =\n"
+        '            m.Declare("col",\n'
+        "                vec3E\n"
+        "                    (f 1.0 - length p * (f 0.5))\n"
+        "                    (f 0.6 - length p * (f 0.3))\n"
+        "                    (f 0.3 + length p * (f 0.4)))"
+    )
+    return request, replace_col(slots, new_block)
+
+
+def palette_gradient_colors(rng: random.Random, slots: dict):
+    c1, c2 = rng.sample(list(COLORS), 2)
+    (r1, g1, b1), (r2, g2, b2) = COLORS[c1], COLORS[c2]
+    axis = rng.choice(["x ndc", "y ndc"])
+    request = f"Replace the cosine palette with a gradient from {c1} to {c2}."
+    new_block = (
+        "        let col =\n"
+        '            m.Declare("col",\n'
+        f"                lerp (f 0.5 + f 0.5 * {axis})\n"
+        f"                    (vec3E (f {fmt(r1)}) (f {fmt(g1)}) (f {fmt(b1)}))\n"
+        f"                    (vec3E (f {fmt(r2)}) (f {fmt(g2)}) (f {fmt(b2)})))"
+    )
+    return request, replace_col(slots, new_block)
+
+
+def palette_solid_color(rng: random.Random, slots: dict):
+    name = rng.choice(list(COLORS))
+    r, g, b = COLORS[name]
+    request = f"Replace the cosine palette with the solid color {name}."
+    new_block = (
+        "        let col =\n"
+        f'            m.Declare("col", vec3E (f {fmt(r)}) (f {fmt(g)}) (f {fmt(b)}))'
+    )
+    return request, replace_col(slots, new_block)
+
+
+def natural_swirl_red(rng: random.Random, slots: dict):
+    k = rng.choice([1.5, 2.0, 2.5, 3.0])
+    request = rng.choice([
+        "Make the bands swirl faster and tint them red.",
+        "make the bands swirl faster and tint them red",
+        "Speed up the bands and tint the palette red.",
+        "Make the bands oscillate faster and give them a red tint.",
+    ])
+    s = dict(slots, b2_t=round(slots["b2_t"] * k, 3), b3_t=round(slots["b3_t"] * k, 3))
+    new_block = (
+        "        let col =\n"
+        '            m.Declare("col",\n'
+        "                vec3E\n"
+        "                    (f 0.6 + f 0.4 * sin t)\n"
+        f"                    (f 0.1 + f 0.1 * sin (t + f {fmt(slots['pal1'])}))\n"
+        f"                    (f 0.1 + f 0.1 * sin (t + f {fmt(slots['pal2'])})))"
+    )
+    body = replace_col(s, new_block)
+    old_first = f"sin (x q * (f {fmt(slots['b1_f'])}) + time)"
+    new_first = f"sin (x q * (f {fmt(slots['b1_f'])}) + time * (f {fmt(k)}))"
+    assert old_first in body
+    return request, body.replace(old_first, new_first, 1)
+
+
+def natural_slow_blue(rng: random.Random, slots: dict):
+    k = rng.choice([2.0, 3.0, 4.0])
+    request = rng.choice([
+        "Slow the animation down and shift the palette toward blue.",
+        "slow the animation down and shift the palette toward blue",
+        "Slow the animation down and tint the palette blue.",
+        "Make the animation slower and shift the color toward blue.",
+    ])
+    s = dict(
+        slots,
+        warp_y_t=round(slots["warp_y_t"] / k, 3),
+        b2_t=round(slots["b2_t"] / k, 3),
+        b3_t=round(slots["b3_t"] / k, 3),
+        t_t=round(slots["t_t"] / k, 3),
+    )
+    new_block = (
+        "        let col =\n"
+        '            m.Declare("col",\n'
+        "                vec3E\n"
+        "                    (f 0.1 + f 0.1 * sin t)\n"
+        f"                    (f 0.2 + f 0.2 * sin (t + f {fmt(slots['pal1'])}))\n"
+        f"                    (f 0.5 + f 0.5 * sin (t + f {fmt(slots['pal2'])})))"
+    )
+    body = replace_col(s, new_block)
+    old_first = f"sin (x q * (f {fmt(slots['b1_f'])}) + time)"
+    new_first = f"sin (x q * (f {fmt(slots['b1_f'])}) + time * (f {fmt(round(1.0 / k, 3))}))"
+    assert old_first in body
+    return request, body.replace(old_first, new_first, 1)
+
+
+def band_pair(rng: random.Random, slots: dict):
+    which = rng.choice(["second", "third"])
+    if which == "second":
+        nf = pick_new(rng, "b2_f", slots["b2_f"])
+        nt = pick_new(rng, "b2_t", slots["b2_t"])
+        request = (
+            f"In the `bands` declaration, change the second sine's frequency `(f {fmt(slots['b2_f'])})` to `(f {fmt(nf)})` "
+            f"and its time multiplier `(f {fmt(slots['b2_t'])})` to `(f {fmt(nt)})`."
+        )
+        return request, render(dict(slots, b2_f=nf, b2_t=nt))
+    nf = pick_new(rng, "b3_f", slots["b3_f"])
+    nt = pick_new(rng, "b3_t", slots["b3_t"])
+    request = (
+        f"In the `bands` declaration, change the third sine's frequency `(f {fmt(slots['b3_f'])})` to `(f {fmt(nf)})` "
+        f"and its time multiplier `(f {fmt(slots['b3_t'])})` to `(f {fmt(nt)})`."
+    )
+    return request, render(dict(slots, b3_f=nf, b3_t=nt))
 
 
 def bands_faster(rng: random.Random, slots: dict):
@@ -373,7 +549,7 @@ def bands_slower(rng: random.Random, slots: dict):
 
 
 EDITORS = [
-    (slot_edit, 5),
+    (slot_edit, 8),
     (vig_edges, 2),
     (palette_offsets, 2),
     (glow_color, 2),
@@ -386,6 +562,14 @@ EDITORS = [
     (const_color, 2),
     (bands_faster, 1),
     (bands_slower, 1),
+    (palette_gradient_h, 8),
+    (palette_gradient_v, 2),
+    (palette_gradient_radial, 2),
+    (palette_gradient_colors, 6),
+    (palette_solid_color, 2),
+    (band_pair, 3),
+    (natural_swirl_red, 2),
+    (natural_slow_blue, 2),
 ]
 
 
