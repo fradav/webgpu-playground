@@ -1,0 +1,654 @@
+---
+title: "8. WebGPU tutorial — F# shaders with Wgsl.Dsl"
+engine: fable
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    code-copy: true
+    code-overflow: wrap
+---
+
+This is a live Fable port of the WebGPU first-app tutorial: a square, an instanced grid, cell states in storage buffers, and Conway's Game of Life. The shader implementation is real F# in [`samples/shaders/TutorialShaders.fs`](samples/shaders/TutorialShaders.fs), using `Wgsl.Dsl`; `Wgsl.Backend.Assemble.assemble` turns that IR into WGSL.
+
+::: {.callout-note}
+The `{fable}` cells are compiled by the Fable Quarto engine and run in the browser. They import the same `TutorialShaders.fs` builders used by the demos, assemble their WGSL with `Wgsl.Backend`, and render into the cell output. The `fsharp` blocks are static reference excerpts of the shader builders.
+:::
+
+---
+
+## 1. The backend: ordinary F# to WGSL
+
+There is no FShade quotation and no reflection step in this tutorial. The builder functions run as ordinary F# and record a `Wgsl.CModule`. The assembler then emits WGSL and interface metadata:
+
+```text
+F# builder -> CModule IR -> Wgsl.Backend.Assemble -> WGSL + interface -> GPU pipeline
+```
+
+The small host-side helper used by the demos is also exposed by the tutorial module:
+
+```fsharp
+let assemble (build : unit -> Wgsl.CModule) =
+    Wgsl.Backend.Assemble.assemble Wgsl.Backend.Config.defaultConfig (build ())
+
+let shader = assemble TutorialShaders.buildSquare
+let wgslCode = shader.code
+let iface = shader.iface
+```
+
+The entry-point names are significant. The assembler derives the stage from the `vs_`, `fs_` and `cs_` prefixes. `Positions` becomes `@builtin(position)`, while `VertexId` and `InstanceId` become the corresponding WebGPU builtins. Other input and output names become `@location` attributes or varyings.
+
+The layout is deterministic, but storage bindings are sorted by name after the uniform buffer. The tutorial therefore uses the following contract:
+
+| Builder | Entries | Bindings |
+| --- | --- | --- |
+| `buildSquare` | `vs_main`, `fs_main` | none |
+| `buildGrid` | `vs_main`, `fs_main` | `grid`: uniform binding 0 |
+| `buildCells` | `vs_main`, `fs_main` | `grid`: 0; read-only `cellState`: 1 |
+| `buildLife` | `vs_main`, `fs_main`, `cs_main` | `grid`: 0; read `cellStateIn`: 1; read-write `cellStateOut`: 2 |
+
+For example, the assembled Life module declares `var<storage, read> cellStateIn: array<u32>` and `var<storage, read_write> cellStateOut: array<u32>`. The host must use the same binding numbers when it creates an explicit bind group layout.
+
+---
+
+## 2. Initialize WebGPU
+
+Request an adapter and a device, then configure a canvas with the preferred presentation format. A command encoder only records commands; `queue.submit` is what executes them.
+
+```{fable}
+#| webgpu: true
+#| echo: false
+open Browser
+open Browser.Types
+open Fable.Core
+open Fable.Core.JsInterop
+open Fable.Core.JS
+open System.Threading.Tasks
+
+/// Fable: a JS promise can be awaited in a task by unboxing it.
+let awaitAny (p : 'p) : Task<'T> = unbox p
+
+let mutable device : GPUDevice = Unchecked.defaultof<_>
+let mutable presentationFormat : GPUTextureFormat = Unchecked.defaultof<_>
+
+/// One shared device for the whole document.
+let deviceReady : Task<GPUDevice> =
+    task {
+        let! (adapterOpt : GPUAdapter option) = awaitAny (gpu.requestAdapter())
+        match adapterOpt with
+        | None -> return failwith "WebGPU is not available in this browser."
+        | Some adapter ->
+            let! (d : GPUDevice) = awaitAny (adapter.requestDevice())
+            device <- d
+            presentationFormat <- gpu.getPreferredCanvasFormat()
+            return d
+    }
+
+/// The output div inserted by the Fable Quarto engine for this cell.
+let cellDiv () : HTMLElement =
+    document.getElementById("quarto-fable-" + QuartoFable.currentCellId) |> unbox
+
+let newCanvas (host : HTMLElement) (w : int) (h : int) : HTMLCanvasElement =
+    let c = document.createElement("canvas") :?> HTMLCanvasElement
+    c.width <- float w
+    c.height <- float h
+    c?style?maxWidth <- "100%"
+    c?style?border <- "1px solid #ddd"
+    host.appendChild(c) |> ignore
+    c
+
+let configureCanvas (canvas : HTMLCanvasElement) : GPUCanvasContext =
+    let ctx : GPUCanvasContext = canvas.getContextWebGPU
+    let cfg = createEmpty<GPUCanvasConfiguration>
+    cfg.device <- device
+    cfg.format <- presentationFormat
+    cfg.alphaMode <- Some GPUCanvasAlphaMode.Opaque
+    ctx.configure cfg
+    ctx
+
+let makeBuffer (label : string) (size : float) (usage : uint32) : GPUBuffer =
+    let d = createEmpty<GPUBufferDescriptor>
+    d.label <- Some label
+    d.size <- size
+    d.usage <- usage
+    device.createBuffer d
+
+let bindBuffer (binding : float) (buffer : GPUBuffer) : GPUBindGroupEntry =
+    let e = createEmpty<GPUBindGroupEntry>
+    e.binding <- binding
+    e.resource <- U6.Case4 buffer
+    e
+
+let beginRenderPass (enc : GPUCommandEncoder) (clear : float[]) (ctx : GPUCanvasContext) =
+    let d = createEmpty<GPURenderPassDescriptor>
+    let ca = createEmpty<GPURenderPassColorAttachment>
+    ca.view <- U2.Case2 (ctx.getCurrentTexture().createView())
+    ca.clearValue <- Some (U2.Case1 clear)
+    ca.loadOp <- GPULoadOp.Clear
+    ca.storeOp <- GPUStoreOp.Store
+    d.colorAttachments <- ResizeArray [ ca ]
+    enc.beginRenderPass d
+
+let beginPass (clear : float[]) (ctx : GPUCanvasContext) =
+    let enc = device.createCommandEncoder()
+    enc, beginRenderPass enc clear ctx
+
+let submit (enc : GPUCommandEncoder) =
+    device.queue.submit (ResizeArray [ enc.finish() ])
+
+[<Emit("setInterval($0, $1)")>]
+let setInterval (f : unit -> unit) (ms : float) : float = jsNative
+
+[<Emit("document.visibilityState === 'visible'")>]
+let pageVisible () : bool = jsNative
+
+let onVisible (redraw : unit -> unit) =
+    document.addEventListener("visibilitychange", fun _ ->
+        if pageVisible () then redraw ())
+
+[<Emit("requestAnimationFrame($0)")>]
+let requestAnimationFrame (f : float -> unit) : float = jsNative
+
+let redrawAfterPaint (draw : unit -> unit) =
+    requestAnimationFrame (fun _ ->
+        requestAnimationFrame (fun _ -> draw ()) |> ignore) |> ignore
+
+let quadVertices : float32[] =
+    [| -0.8f; -0.8f; 0.8f; -0.8f; 0.8f; 0.8f
+       -0.8f; -0.8f; 0.8f; 0.8f; -0.8f; 0.8f |]
+
+let createQuadBuffer () =
+    let vb = makeBuffer "Cell vertices" (float (quadVertices.Length * 4))
+                (GPUBufferUsage.Vertex ||| GPUBufferUsage.CopyDst)
+    device.queue.writeBuffer(vb, 0., !!quadVertices)
+    vb
+
+let quadLayout =
+    let attr = createEmpty<GPUVertexAttribute>
+    attr.format <- GPUVertexFormat.Float32x2
+    attr.offset <- 0.
+    attr.shaderLocation <- 0.
+    let l = createEmpty<GPUVertexBufferLayout>
+    l.arrayStride <- 8.
+    l.stepMode <- Some GPUVertexStepMode.Vertex
+    l.attributes <- ResizeArray [ attr ]
+    l
+
+let makeRenderPipeline (label : string) (shaderCode : string) (vsEntry : string) (fsEntry : string)
+                       (vbLayout : GPUVertexBufferLayout option)
+                       (pipelineLayout : GPUPipelineLayout option) =
+    let sd = createEmpty<GPUShaderModuleDescriptor>
+    sd.label <- Some label
+    sd.code <- shaderCode
+    let sm = device.createShaderModule sd
+
+    let vs = createEmpty<GPUVertexState>
+    vs.``module`` <- sm
+    vs.entryPoint <- Some vsEntry
+    match vbLayout with
+    | Some l -> vs.buffers <- Some (ResizeArray [ l ])
+    | None -> ()
+
+    let target = createEmpty<GPUColorTargetState>
+    target.format <- presentationFormat
+    let fs = createEmpty<GPUFragmentState>
+    fs.``module`` <- sm
+    fs.entryPoint <- Some fsEntry
+    fs.targets <- ResizeArray [ target ]
+
+    let pd = createEmpty<GPURenderPipelineDescriptor>
+    pd.label <- Some label
+    pd.layout <-
+        (match pipelineLayout with
+         | Some l -> U2.Case1 l
+         | None -> U2.Case2 GPUAutoLayoutMode.Auto)
+    pd.vertex <- vs
+    pd.fragment <- Some fs
+    let prim = createEmpty<GPUPrimitiveState>
+    prim.topology <- Some GPUPrimitiveTopology.TriangleList
+    pd.primitive <- Some prim
+    device.createRenderPipeline pd
+```
+
+The two pass helpers are useful later: `beginPass` is convenient for a single draw, while `beginRenderPass` lets a compute pass and a render pass share one command encoder.
+
+---
+
+## 3. Draw a square
+
+A square is rendered as two triangles with six vertices. Each vertex supplies a `vec2<f32>` position in clip space; the vertex shader converts it to the required `vec4<f32>` with `z = 0` and `w = 1`.
+
+The complete builder is in `TutorialShaders.fs`; its essential part is:
+
+```fsharp
+let buildSquare () : CModule =
+    let m = Shader("tutorial_square")
+
+    m.Entry("vs_main", fun () ->
+        let pos = m.Input("Pos", CType.vec2)
+        m.WriteOut("Positions", CType.vec4,
+            vec4E (x pos) (y pos) (f 0.0) (f 1.0)))
+
+    m.Entry("fs_main", fun () ->
+        m.WriteOut("Colors", CType.vec4,
+            vec4E (f 1.0) (f 0.15) (f 0.1) (f 1.0)))
+
+    m.Build()
+```
+
+The host supplies the vertex buffer and its layout. The initialization cell defines the pipeline helper shared by the square, grid and cell renderers:
+
+```fsharp
+let makeRenderPipeline (label : string) (shaderCode : string) (vsEntry : string) (fsEntry : string)
+                       (vbLayout : GPUVertexBufferLayout option)
+                       (pipelineLayout : GPUPipelineLayout option) =
+    let sd = createEmpty<GPUShaderModuleDescriptor>
+    sd.label <- Some label
+    sd.code <- shaderCode
+    let sm = device.createShaderModule sd
+
+    let vs = createEmpty<GPUVertexState>
+    vs.``module`` <- sm
+    vs.entryPoint <- Some vsEntry
+    match vbLayout with
+    | Some l -> vs.buffers <- Some (ResizeArray [ l ])
+    | None -> ()
+
+    let target = createEmpty<GPUColorTargetState>
+    target.format <- presentationFormat
+    let fs = createEmpty<GPUFragmentState>
+    fs.``module`` <- sm
+    fs.entryPoint <- Some fsEntry
+    fs.targets <- ResizeArray [ target ]
+
+    let pd = createEmpty<GPURenderPipelineDescriptor>
+    pd.label <- Some label
+    pd.layout <-
+        (match pipelineLayout with
+         | Some l -> U2.Case1 l
+         | None -> U2.Case2 GPUAutoLayoutMode.Auto)
+    pd.vertex <- vs
+    pd.fragment <- Some fs
+    let prim = createEmpty<GPUPrimitiveState>
+    prim.topology <- Some GPUPrimitiveTopology.TriangleList
+    pd.primitive <- Some prim
+    device.createRenderPipeline pd
+```
+
+Now create the quad and draw it. `host` and `device` are the values from the initialization step:
+
+```{fable}
+#| webgpu: true
+#| echo: false
+open Browser
+open Browser.Types
+open Fable.Core
+open Fable.Core.JsInterop
+open Fable.Core.JS
+open System.Threading.Tasks
+
+let host = cellDiv()
+
+let squareDemo () = task {
+    let! _ = deviceReady
+    let! (shaders : obj) = awaitAny (importDynamic "../samples/js/shaders/TutorialShaders.js")
+    let buildSquare : obj = shaders?buildSquare
+    let shader : obj = shaders?assemble(buildSquare)
+    let code : string = unbox (shader?code)
+    let canvas = newCanvas host 512 512
+    let ctx = configureCanvas canvas
+    let vb = createQuadBuffer()
+    let pipeline =
+        makeRenderPipeline "Tutorial square" code "vs_main" "fs_main"
+            (Some quadLayout) None
+
+    let draw () =
+        let enc, pass = beginPass [| 0.02; 0.06; 0.15; 1.0 |] ctx
+        pass.setPipeline pipeline
+        pass.setVertexBuffer(0., Some vb)
+        pass.draw(6.)
+        pass.``end``()
+        submit enc
+
+    draw ()
+    redrawAfterPaint draw
+    onVisible draw
+}
+
+squareDemo () |> ignore
+```
+
+With `layout: "auto"`, WebGPU derives the bind group layout from the shader. The pipeline is created once; subsequent draws only bind resources and record commands.
+
+---
+
+## 4. Draw a grid with instancing
+
+Keep one quad and draw it `GRID_SIZE²` times. `InstanceId` is the `@builtin(instance_index)` supplied by WebGPU. The vertex shader converts that index to a two-dimensional cell coordinate and offsets the quad.
+
+The shared `gridVertex` and `gridFragment` helpers in `TutorialShaders.fs` implement the calculation. The grid builder is:
+
+```fsharp
+let buildGrid () : CModule =
+    let m = Shader("tutorial_grid")
+    let grid = m.Uniform("grid", CType.vec2)
+
+    m.Entry("vs_main", fun () -> gridVertex m grid (f 1.0))
+    gridFragment m grid
+
+    m.Build()
+```
+
+`grid` is a `vec2<f32>` uniform. The host writes two floats and binds the buffer at binding 0:
+
+```{fable}
+#| webgpu: true
+#| echo: false
+open Browser
+open Browser.Types
+open Fable.Core
+open Fable.Core.JsInterop
+open Fable.Core.JS
+open System.Threading.Tasks
+
+let host = cellDiv()
+let gridSize = 32.0f
+
+let gridDemo () = task {
+    let! _ = deviceReady
+    let! (shaders : obj) = awaitAny (importDynamic "../samples/js/shaders/TutorialShaders.js")
+    let buildGrid : obj = shaders?buildGrid
+    let shader : obj = shaders?assemble(buildGrid)
+    let code : string = unbox (shader?code)
+    let canvas = newCanvas host 512 512
+    let ctx = configureCanvas canvas
+    let vb = createQuadBuffer()
+
+    let gridData = [| gridSize; gridSize |]
+    let gridUniform =
+        makeBuffer "tutorial grid" 16. (GPUBufferUsage.Uniform ||| GPUBufferUsage.CopyDst)
+    device.queue.writeBuffer(gridUniform, 0., !!gridData)
+
+    let pipeline =
+        makeRenderPipeline "Tutorial grid" code "vs_main" "fs_main" (Some quadLayout) None
+    let bgDesc = createEmpty<GPUBindGroupDescriptor>
+    bgDesc.layout <- pipeline.getBindGroupLayout 0.
+    bgDesc.entries <- ResizeArray [ bindBuffer 0. gridUniform ]
+    let bg = device.createBindGroup bgDesc
+
+    let draw () =
+        let enc, pass = beginPass [| 0.02; 0.06; 0.15; 1.0 |] ctx
+        pass.setPipeline pipeline
+        pass.setVertexBuffer(0., Some vb)
+        pass.setBindGroup(0., Some bg)
+        pass.draw(6., float (gridSize * gridSize))
+        pass.``end``()
+        submit enc
+
+    draw ()
+    redrawAfterPaint draw
+    onVisible draw
+}
+
+gridDemo () |> ignore
+```
+
+The fragment shader receives the interpolated `Cell` varying and turns it into a color. One draw call now covers 1,024 instances instead of allocating 1,024 separate vertex buffers.
+
+---
+
+## 5. Put cell states in a storage buffer
+
+A storage buffer can hold one `u32` per cell. `m.Storage("cellState", CType.u32)` declares a read-only `array<u32>` binding; `storageAt` reads an element and `storagePut` writes one.
+
+The cell renderer uses the state as a scale factor. State 0 collapses the quad to a point; state 1 draws it:
+
+```fsharp
+let buildCells () : CModule =
+    let m = Shader("tutorial_cells")
+    let grid = m.Uniform("grid", CType.vec2)
+    let cellState = m.Storage("cellState", CType.u32)
+
+    m.Entry("vs_main", fun () ->
+        let id = m.Input("InstanceId", CType.u32)
+        let state = m.Declare("state", toF32 (storageAt cellState (toI32 id)))
+        gridVertex m grid state)
+    gridFragment m grid
+
+    m.Build()
+```
+
+Initialize the buffer on the CPU and bind it next to the grid uniform. The assembler places `cellState` at binding 1 because the uniform buffer is binding 0:
+
+```{fable}
+#| webgpu: true
+#| echo: false
+open Browser
+open Browser.Types
+open Fable.Core
+open Fable.Core.JsInterop
+open Fable.Core.JS
+open System.Threading.Tasks
+
+let host = cellDiv()
+let gridSize = 32.0f
+
+let cellsDemo () = task {
+    let! _ = deviceReady
+    let! (shaders : obj) = awaitAny (importDynamic "../samples/js/shaders/TutorialShaders.js")
+    let buildCells : obj = shaders?buildCells
+    let shader : obj = shaders?assemble(buildCells)
+    let code : string = unbox (shader?code)
+    let canvas = newCanvas host 512 512
+    let ctx = configureCanvas canvas
+    let vb = createQuadBuffer()
+
+    let gridData = [| gridSize; gridSize |]
+    let gridUniform =
+        makeBuffer "tutorial cells grid" 16. (GPUBufferUsage.Uniform ||| GPUBufferUsage.CopyDst)
+    device.queue.writeBuffer(gridUniform, 0., !!gridData)
+
+    let count = int (gridSize * gridSize)
+    let states = Microsoft.FSharp.Collections.Array.zeroCreate<uint32> count
+    for i in 0 .. 3 .. count - 1 do states.[i] <- 1u
+    let stateBuffer =
+        makeBuffer "tutorial cell state" (float (count * 4))
+            (GPUBufferUsage.Storage ||| GPUBufferUsage.CopyDst)
+    device.queue.writeBuffer(stateBuffer, 0., !!states)
+
+    let pipeline =
+        makeRenderPipeline "Tutorial cells" code "vs_main" "fs_main" (Some quadLayout) None
+    let bgDesc = createEmpty<GPUBindGroupDescriptor>
+    bgDesc.layout <- pipeline.getBindGroupLayout 0.
+    bgDesc.entries <- ResizeArray [ bindBuffer 0. gridUniform; bindBuffer 1. stateBuffer ]
+    let bg = device.createBindGroup bgDesc
+
+    let draw () =
+        let enc, pass = beginPass [| 0.02; 0.06; 0.15; 1.0 |] ctx
+        pass.setPipeline pipeline
+        pass.setVertexBuffer(0., Some vb)
+        pass.setBindGroup(0., Some bg)
+        pass.draw(6., float (gridSize * gridSize))
+        pass.``end``()
+        submit enc
+
+    draw ()
+    redrawAfterPaint draw
+    onVisible draw
+}
+
+cellsDemo () |> ignore
+```
+
+To animate the states without a compute pass, create two buffers and two bind groups, then alternate which buffer the renderer reads. The important rule is that a buffer bound as read-only must not also be written by the same pass.
+
+---
+
+## 6. Run the Game of Life with compute
+
+The Life builder contains both the renderer and a compute entry point. This lets the host use one explicit pipeline layout for both pipelines. The compute pass reads `cellStateIn`, counts eight neighbours with wraparound, and writes `cellStateOut` using Conway's rule.
+
+The relevant builder structure is:
+
+```fsharp
+let cellStateIn = m.Storage("cellStateIn", CType.u32)
+let cellStateOut = m.StorageRW("cellStateOut", CType.u32)
+
+// cellIndex and cellActive are Wgsl.Dsl module functions in TutorialShaders.fs.
+m.Compute("cs_main", 8, 8, 1, fun () ->
+    let gid = m.Declare("gid", globalInvocationId)
+    let gx = m.Declare("gx", toI32 (x grid))
+    let gy = m.Declare("gy", toI32 (y grid))
+    let px = m.Declare("px", x gid)
+    let py = m.Declare("py", y gid)
+    let inside = andL (lt px gx) (lt py gy)
+
+    let nextGeneration =
+        let neighbors =
+            (cellActive [ px + i 1; py + i 1 ]) +
+            (cellActive [ px + i 1; py ]) +
+            (cellActive [ px + i 1; py - i 1 ]) +
+            (cellActive [ px; py - i 1 ]) +
+            (cellActive [ px - i 1; py - i 1 ]) +
+            (cellActive [ px - i 1; py ]) +
+            (cellActive [ px - i 1; py + i 1 ]) +
+            (cellActive [ px; py + i 1 ])
+        let index = cellIndex [ px; py ]
+        let current = storageAt cellStateIn index
+        let next =
+            condE (eq neighbors (u 2u)) current
+                (condE (eq neighbors (u 3u)) (u 1u) (u 0u))
+        m.Seq [ storagePut cellStateOut index next ]
+
+    m.Add(m.If(inside, nextGeneration, m.Nop)))
+```
+
+`m.Compute` emits `@compute @workgroup_size(8, 8, 1)`. `globalInvocationId` identifies the cell; the guard prevents invocations beyond a non-multiple-of-eight grid from accessing the buffers. The positive modulo helper makes the neighbour lookup wrap at both edges.
+
+Create an explicit layout with three entries. Visibility is part of the layout: the grid is visible to vertex, fragment and compute stages; the input is visible to vertex and compute; the output is compute-only. The following cell creates the layout, two ping-pong buffers, the render and compute pipelines, and starts the animation.
+
+```{fable}
+#| webgpu: true
+#| echo: false
+open Browser
+open Browser.Types
+open Fable.Core
+open Fable.Core.JsInterop
+open Fable.Core.JS
+open System.Threading.Tasks
+
+let host = cellDiv()
+let gridSize = 32.0f
+
+let lifeDemo () = task {
+    let! _ = deviceReady
+    let! (shaders : obj) = awaitAny (importDynamic "../samples/js/shaders/TutorialShaders.js")
+    let buildLife : obj = shaders?buildLife
+    let shader : obj = shaders?assemble(buildLife)
+    let lifeCode : string = unbox (shader?code)
+    let canvas = newCanvas host 512 512
+    let ctx = configureCanvas canvas
+    let vb = createQuadBuffer()
+    let count = int (gridSize * gridSize)
+
+    let gridData = [| gridSize; gridSize |]
+    let gridUniform =
+        makeBuffer "tutorial life grid" 16. (GPUBufferUsage.Uniform ||| GPUBufferUsage.CopyDst)
+    device.queue.writeBuffer(gridUniform, 0., !!gridData)
+
+    let makeStateBuffer label =
+        makeBuffer label (float (count * 4)) (GPUBufferUsage.Storage ||| GPUBufferUsage.CopyDst)
+    let stateA = makeStateBuffer "tutorial life A"
+    let stateB = makeStateBuffer "tutorial life B"
+    let random = System.Random()
+    let initialA = Microsoft.FSharp.Collections.Array.init count (fun _ -> if random.NextDouble() > 0.6 then 1u else 0u)
+    let initialB = Microsoft.FSharp.Collections.Array.zeroCreate<uint32> count
+    device.queue.writeBuffer(stateA, 0., !!initialA)
+    device.queue.writeBuffer(stateB, 0., !!initialB)
+
+    let layoutEntry (binding : float) (visibility : uint32) (kind : GPUBufferBindingType) =
+        let e = createEmpty<GPUBindGroupLayoutEntry>
+        e.binding <- binding
+        e.visibility <- visibility
+        let b = createEmpty<GPUBufferBindingLayout>
+        b.``type`` <- Some kind
+        e.buffer <- Some b
+        e
+
+    let bglDesc = createEmpty<GPUBindGroupLayoutDescriptor>
+    bglDesc.label <- Some "tutorial cell layout"
+    bglDesc.entries <-
+        ResizeArray [
+            layoutEntry 0. (GPUShaderStage.Vertex ||| GPUShaderStage.Fragment ||| GPUShaderStage.Compute)
+                GPUBufferBindingType.Uniform
+            layoutEntry 1. (GPUShaderStage.Vertex ||| GPUShaderStage.Compute)
+                GPUBufferBindingType.ReadOnlyStorage
+            layoutEntry 2. GPUShaderStage.Compute GPUBufferBindingType.Storage
+        ]
+    let bindGroupLayout = device.createBindGroupLayout bglDesc
+    let pipelineLayoutDesc = createEmpty<GPUPipelineLayoutDescriptor>
+    pipelineLayoutDesc.bindGroupLayouts <- ResizeArray [ bindGroupLayout ]
+    let pipelineLayout = device.createPipelineLayout pipelineLayoutDesc
+
+    let makeLifeBindGroup (input : GPUBuffer) (output : GPUBuffer) =
+        let d = createEmpty<GPUBindGroupDescriptor>
+        d.layout <- bindGroupLayout
+        d.entries <-
+            ResizeArray [ bindBuffer 0. gridUniform; bindBuffer 1. input; bindBuffer 2. output ]
+        device.createBindGroup d
+    let lifeBindGroupA = makeLifeBindGroup stateA stateB
+    let lifeBindGroupB = makeLifeBindGroup stateB stateA
+
+    let lifeRenderPipeline =
+        makeRenderPipeline "Tutorial life render" lifeCode "vs_main" "fs_main"
+            (Some quadLayout) (Some pipelineLayout)
+    let computeModuleDesc = createEmpty<GPUShaderModuleDescriptor>
+    computeModuleDesc.label <- Some "tutorial life compute"
+    computeModuleDesc.code <- lifeCode
+    let computeModule = device.createShaderModule computeModuleDesc
+    let computeStage = createEmpty<GPUProgrammableStage>
+    computeStage.``module`` <- computeModule
+    computeStage.entryPoint <- Some "cs_main"
+    let computePipelineDesc = createEmpty<GPUComputePipelineDescriptor>
+    computePipelineDesc.layout <- U2.Case1 pipelineLayout
+    computePipelineDesc.compute <- computeStage
+    let lifeComputePipeline = device.createComputePipeline computePipelineDesc
+
+    let mutable useA = true
+    let update () =
+        let encoder = device.createCommandEncoder()
+        let computePass = encoder.beginComputePass()
+        computePass.setPipeline lifeComputePipeline
+        computePass.setBindGroup(0., Some (if useA then lifeBindGroupA else lifeBindGroupB))
+        let workgroups = float (ceil (float gridSize / 8.0))
+        computePass.dispatchWorkgroups(workgroups, workgroups)
+        computePass.``end``()
+
+        let pass = beginRenderPass encoder [| 0.02; 0.06; 0.15; 1.0 |] ctx
+        pass.setPipeline lifeRenderPipeline
+        pass.setBindGroup(0., Some (if useA then lifeBindGroupB else lifeBindGroupA))
+        pass.setVertexBuffer(0., Some vb)
+        pass.draw(6., float (gridSize * gridSize))
+        pass.``end``()
+        submit encoder
+        useA <- not useA
+
+    update ()
+    Cell001.setInterval update 200. |> ignore
+    onVisible update
+}
+
+lifeDemo () |> ignore
+```
+
+The two buffers ping-pong, so no copy and no read/write race are needed. Each update records a compute pass followed by a render pass in one encoder. The render pass reads the buffer just written by the compute pass.
+
+---
+
+## 7. What to remember
+
+- `Wgsl.Dsl` is an eager F# builder, not an FShade quotation DSL. F# type errors are reported while constructing the module.
+- `Wgsl.Backend.Assemble.assemble` produces both WGSL text and interface metadata. Use `.code` for `GPUShaderModuleDescriptor` and inspect `.iface` when host-side layouts need to match.
+- Vertex attributes, varyings and bindings are explicit WebGPU contracts. The assembler assigns locations and binding numbers; the host must create matching vertex layouts and bind groups.
+- Compute and rendering can share a shader module and an explicit pipeline layout, but ping-pong storage buffers keep each generation race-free.
+

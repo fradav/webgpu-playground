@@ -1,0 +1,40 @@
+---
+title: "9. AI-assisted shader generator — brainstorm"
+---
+
+::: {.callout-note}
+This is a design note. The generator described here is not implemented yet; the existing Fable repl is the technical starting point.
+:::
+
+## Idea
+
+Let the user describe an effect. A browser-hosted LLM proposes a change to the F# shader. The repl compiles it, and the canvas shows the result. The user can adjust either the prompt or the code until the effect is right.
+
+The LLM does not replace the compiler. It edits source code; F#/Fable compilation and graphical evaluation remain separate steps.
+
+## Proposed architecture
+
+1. A page combines a prompt field, the shader editor and the repl canvas.
+2. The browser-hosted LLM receives the prompt and current shader, then returns a modified F# source file.
+3. The repl server sends that source through the existing `dotnet fable` compilation path and returns diagnostics and the generated module.
+4. The browser loads the module, assembles and validates its WGSL with `Wgsl.Backend.Assemble.assemble`, then renders it.
+
+The loop is **prompt → edit → compile → visual assessment**. If compilation fails, the last valid shader stays visible and its diagnostics appear in the page.
+
+## What F# and Fable contribute
+
+- `Wgsl.Dsl` and `Wgsl.Backend.Assemble.assemble` reuse the stack already used by the demos.
+- F# type checking reports source errors before WebGPU runs.
+- The existing repl already provides the compilation server, diagnostics, WGSL view and canvas.
+- The LLM edits readable F# source instead of generating unchecked WGSL.
+
+## Limits
+
+- **Server compilation:** Quarto remains static, and the repl needs the local server plus .NET/Fable. A browser-hosted LLM does not make this version fully self-contained or offline.
+- **Latency:** each iteration includes LLM inference, Fable compilation, pipeline creation and rendering. The page should show each stage and keep the last valid frame.
+- **WGSL validation:** successful F# compilation does not guarantee a valid WebGPU shader. Module errors, pipeline errors and uncaptured WebGPU errors must remain visible.
+- **Automatic assessment:** a successful render does not establish visual quality. A first version can use manual visual review. Automatic assessment needs a fixed scene, time and camera, followed by image comparison or metrics.
+
+## First possible implementation
+
+Start with a local prototype limited to a fullscreen-triangle fragment shader with fixed uniforms. Reuse the current repl, add a prompt field and a browser-hosted LLM, and apply one edit at a time. Keep the WGSL, diagnostics and canvas visible for human verification. Broader prompts, uniform changes and automatic assessment can follow the first experiment.

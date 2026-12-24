@@ -4,12 +4,8 @@
     <TargetFramework>net10.0</TargetFramework>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="generated/SurfaceShader.fs" />
-    <Compile Include="generated/InteriorShader.fs" />
-    <Compile Include="generated/GlassShader.fs" />
-    <Compile Include="generated/ShaftsShader.fs" />
-    <Compile Include="generated/BackgroundShader.fs" />
-    <Compile Include="generated/LineShader.fs" />
+    <Compile Include="ShaderMetadata.fs" />
+    <Compile Include="shaders/OceanShaders.fs" />
     <Compile Include="OceanCube.fs" />
   </ItemGroup>
   <Import Project="..\.paket\Paket.Restore.targets" />

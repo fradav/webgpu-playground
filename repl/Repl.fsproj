@@ -4,10 +4,8 @@
     <TargetFramework>net10.0</TargetFramework>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="generated/PoststackShaders.fs" />
-    <Compile Include="generated/RaytraceShader.fs" />
-    <Compile Include="generated/RaytracePresentHdrShader.fs" />
-    <Compile Include="PoststackDemo.fs" />
+    <Compile Include="ReplShader.fs" />
+    <Compile Include="ReplInterpreter.fs" />
   </ItemGroup>
   <Import Project="..\.paket\Paket.Restore.targets" />
 </Project>

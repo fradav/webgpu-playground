@@ -4,9 +4,9 @@
     <TargetFramework>net10.0</TargetFramework>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="generated/LSystemBuildShader.fs" />
-    <Compile Include="generated/LSystemAnimateShader.fs" />
-    <Compile Include="generated/LSystemShader.fs" />
+    <Compile Include="ShaderMetadata.fs" />
+    <Compile Include="LSystemGrammar.fs" />
+    <Compile Include="shaders/LSystemShaders.fs" />
     <Compile Include="LSystemDemo.fs" />
   </ItemGroup>
   <Import Project="..\.paket\Paket.Restore.targets" />

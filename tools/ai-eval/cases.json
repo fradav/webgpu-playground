@@ -1,0 +1,167 @@
+[
+  {
+    "id": "freq_9",
+    "request": "In the `bands` declaration, change the first sine's q.x frequency from `(f 5.0)` to `(f 9.0)`.",
+    "must": ["sin \\(x q \\* \\(f 9\\.0\\) \\+ time\\)"],
+    "must_not": ["\\(f 5\\.0\\)"]
+  },
+  {
+    "id": "time_2",
+    "request": "In the `bands` declaration, multiply the `time` term of the first sine by 2.0, so `sin (x q * (f 5.0) + time)` becomes `sin (x q * (f 5.0) + time * (f 2.0))`.",
+    "must": ["x q \\* \\(f 5\\.0\\) \\+ time \\* \\(f 2\\.0\\)"],
+    "must_not": ["x q \\* \\(f 5\\.0\\) \\+ time\\)"]
+  },
+  {
+    "id": "drift_1_2",
+    "request": "In the `t` declaration, change the time drift `time * (f 0.4)` to `time * (f 1.2)`.",
+    "must": ["bands \\* \\(f 0\\.5\\) \\+ time \\* \\(f 1\\.2\\)"],
+    "must_not": ["time \\* \\(f 0\\.4\\)"]
+  },
+  {
+    "id": "palette_offsets",
+    "request": "In the `col` palette, change the phase offsets `f 2.094` and `f 4.189` to `f 1.0` and `f 2.0`.",
+    "must": ["sin \\(t \\+ f 1\\.0\\)", "sin \\(t \\+ f 2\\.0\\)"],
+    "must_not": ["2\\.094", "4\\.189"]
+  },
+  {
+    "id": "tint_red",
+    "request": "Tint the glow red: replace `vec3E (f 1.0) (f 0.85) (f 0.55)` with `vec3E (f 1.0) (f 0.0) (f 0.0)`.",
+    "must": ["vec3E \\(f 1\\.0\\) \\(f 0\\.0\\) \\(f 0\\.0\\)"],
+    "must_not": ["\\(f 0\\.85\\)", "\\(f 0\\.55\\)"]
+  },
+  {
+    "id": "alpha_half",
+    "request": "Set the output alpha to 0.5: replace the final `(f 1.0)` of the `out_color` write with `(f 0.5)`.",
+    "must": ["vec4E \\(x finalCol\\) \\(y finalCol\\) \\(z finalCol\\) \\(f 0\\.5\\)"],
+    "must_not": ["vec4E \\(x finalCol\\) \\(y finalCol\\) \\(z finalCol\\) \\(f 1\\.0\\)"]
+  },
+  {
+    "id": "no_vignette",
+    "request": "Remove the vignette from the final color: replace `col * vig * (f 0.8)` with `col * (f 0.8)`.",
+    "must": ["col \\* \\(f 0\\.8\\) \\+ vec3E"],
+    "must_not": ["col \\* vig"]
+  },
+  {
+    "id": "uniform_speed",
+    "request": "Add a new f32 uniform named `speed` next to the other uniforms.",
+    "must": ["m\\.Uniform\\(\"speed\", CType\\.f32\\)"],
+    "must_not": []
+  },
+  {
+    "id": "warp_amp",
+    "request": "Change the warp amplitude `(f 0.35)` to `(f 0.1)`.",
+    "must": ["\\(f 0\\.1\\)"],
+    "must_not": ["\\(f 0\\.35\\)"]
+  },
+  {
+    "id": "freq_y_8",
+    "request": "In the `bands` declaration, change the second sine's q.y frequency from `(f 4.0)` to `(f 8.0)`.",
+    "must": ["sin \\(y q \\* \\(f 8\\.0\\) - time \\* \\(f 1\\.3\\)\\)"],
+    "must_not": ["\\(f 4\\.0\\)"]
+  },
+  {
+    "id": "third_band",
+    "request": "In the `bands` declaration, change the third sine's frequency `(f 3.0)` to `(f 6.0)` and its time multiplier `(f 0.5)` to `(f 1.5)`.",
+    "must": ["\\(x q \\+ y q\\) \\* \\(f 6\\.0\\) \\+ time \\* \\(f 1\\.5\\)"],
+    "must_not": ["\\(x q \\+ y q\\) \\* \\(f 3\\.0\\)"]
+  },
+  {
+    "id": "warp_swap",
+    "request": "In the `q` warp, swap `sin` and `cos`: the first component becomes `cos (...)` and the second `sin (...)`.",
+    "must": ["cos \\(y p \\* \\(f 10\\.0\\) \\+ time\\)", "sin \\(x p \\* \\(f 2\\.0\\) - time \\* \\(f 0\\.7\\)\\)"],
+    "must_not": []
+  },
+  {
+    "id": "glow_0_2",
+    "request": "Change the glow strength from `0.06` to `0.2`.",
+    "must": ["f 0\\.2 / \\(d \\* d"],
+    "must_not": ["0\\.06"]
+  },
+  {
+    "id": "glow_radius",
+    "request": "Change the glow radius constant `f 0.02` to `f 0.05`.",
+    "must": ["d \\* d \\+ f 0\\.05"],
+    "must_not": ["f 0\\.02"]
+  },
+  {
+    "id": "t_mul_1",
+    "request": "In the `t` declaration, change the `bands` multiplier from `(f 0.5)` to `(f 1.0)`.",
+    "must": ["bands \\* \\(f 1\\.0\\) \\+ time \\* \\(f 0\\.4\\)"],
+    "must_not": []
+  },
+  {
+    "id": "const_color",
+    "request": "Replace the whole `col` cosine palette with the constant color `vec3E (f 0.2) (f 0.4) (f 0.8)`.",
+    "must": ["let col = m\\.Declare\\(\"col\", vec3E \\(f 0\\.2\\) \\(f 0\\.4\\) \\(f 0\\.8\\)\\)"],
+    "must_not": ["2\\.094", "4\\.189"]
+  },
+  {
+    "id": "warp_add",
+    "request": "Add `+ time * (f 0.25)` inside the `sin` of the first component of the `q` warp.",
+    "must": ["sin \\(y p \\* \\(f 10\\.0\\) \\+ time( \\+ time \\* \\(f 0\\.25\\)|\\* \\(f 1\\.25\\))\\)"],
+    "must_not": []
+  },
+  {
+    "id": "vig_edges",
+    "request": "Change the vignette `smoothstep (f 2.0) (f 0.3) (length p)` to `smoothstep (f 1.5) (f 0.5) (length p)`.",
+    "must": ["smoothstep \\(f 1\\.5\\) \\(f 0\\.5\\)"],
+    "must_not": ["smoothstep \\(f 2\\.0\\)"]
+  },
+  {
+    "id": "band_neg",
+    "request": "In the `bands` declaration, change the first sine's `+ time` to `- time * (f 3.0)`.",
+    "must": ["sin \\(x q \\* \\(f 5\\.0\\) - time \\* \\(f 3\\.0\\)\\)"],
+    "must_not": ["x q \\* \\(f 5\\.0\\) \\+ time\\)"]
+  },
+  {
+    "id": "natural_swirl_red",
+    "request": "Make the bands swirl faster and tint them red.",
+    "natural": true
+  },
+  {
+    "id": "natural_slow_blue",
+    "request": "Slow the animation down and shift the palette toward blue.",
+    "natural": true
+  },
+  {
+    "id": "gradient_palette",
+    "request": "Replace the cosine palette by a gradient.",
+    "must": ["let col = m\\.Declare\\(\"col\"", "(x ndc|y ndc|length p|lerp)"],
+    "must_not": ["sin t", "sin \\(t", "2\\.094", "4\\.189"]
+  },
+  {
+    "id": "gradient_horizontal",
+    "request": "Replace the `col` cosine palette with a horizontal gradient.",
+    "must": ["let col = m\\.Declare\\(\"col\"", "x ndc"],
+    "must_not": ["sin t", "sin \\(t", "2\\.094", "4\\.189"]
+  },
+  {
+    "id": "gradient_vertical",
+    "request": "Replace the `col` cosine palette with a vertical gradient.",
+    "must": ["let col = m\\.Declare\\(\"col\"", "y ndc"],
+    "must_not": ["sin t", "sin \\(t", "2\\.094", "4\\.189"]
+  },
+  {
+    "id": "gradient_radial",
+    "request": "Replace the cosine palette with a radial gradient.",
+    "must": ["let col = m\\.Declare\\(\"col\"", "length p"],
+    "must_not": ["sin t", "sin \\(t", "2\\.094", "4\\.189"]
+  },
+  {
+    "id": "gradient_colors",
+    "request": "Replace the cosine palette with a gradient from blue to orange.",
+    "must": [
+      "let col = m\\.Declare\\(\"col\"",
+      "lerp",
+      "vec3E \\(f 0\\.0\\) \\(f 0\\.0\\) \\(f 1\\.0\\)",
+      "vec3E \\(f 1\\.0\\) \\(f 0\\.5\\) \\(f 0\\.0\\)"
+    ],
+    "must_not": ["sin t", "sin \\(t", "2\\.094", "4\\.189"]
+  },
+  {
+    "id": "solid_red",
+    "request": "Replace the cosine palette with the solid color red.",
+    "must": ["let col = m\\.Declare\\(\"col\"", "vec3E \\(f 1\\.0\\) \\(f 0\\.0\\) \\(f 0\\.0\\)"],
+    "must_not": ["sin t", "sin \\(t", "2\\.094", "4\\.189"]
+  }
+]

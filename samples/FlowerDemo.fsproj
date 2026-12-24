@@ -4,9 +4,8 @@
     <TargetFramework>net10.0</TargetFramework>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="generated/FlowerShader.fs" />
-    <Compile Include="generated/NormalShader.fs" />
-    <Compile Include="generated/PostShader.fs" />
+    <Compile Include="ShaderMetadata.fs" />
+    <Compile Include="shaders/FlowerShaders.fs" />
     <Compile Include="FlowerDemo.fs" />
   </ItemGroup>
   <Import Project="..\.paket\Paket.Restore.targets" />

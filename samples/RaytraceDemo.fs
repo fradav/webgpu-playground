@@ -22,6 +22,7 @@ open Browser
 open Browser.Types
 // Browser.Types shadows F#'s Array module; reopen it last.
 open Microsoft.FSharp.Collections
+open ShaderMetadata
 
 // ---------------------------------------------------------------------------
 // lil-gui
@@ -78,21 +79,6 @@ let bindBuffer (binding: float) (buffer: GPUBuffer) =
     e.resource <- U6.Case4 buffer
     e
 
-/// Field offsets of one reflected uniform buffer.
-let private fieldsOf scope (uniforms : (string * int * int * int * (string * int) list) list) =
-    match List.tryFind (fun (n, _, _, _, _) -> n = scope) uniforms with
-    | Some (_, _, _, _, fields) -> fields
-    | None -> []
-
-let private uniformBinding scope (uniforms : (string * int * int * int * (string * int) list) list) =
-    match List.tryFind (fun (n, _, _, _, _) -> n = scope) uniforms with
-    | Some (_, _, binding, _, _) -> float binding
-    | None -> failwithf "uniform buffer %s not found" scope
-
-let private storageBinding name (storage : (string * int * int * string) list) =
-    match List.tryFind (fun (n, _, _, _) -> n = name) storage with
-    | Some (_, _, binding, _) -> float binding
-    | None -> failwithf "storage buffer %s not found" name
 
 let private setField (data : float32[]) (fields : (string * int) list) (name : string) (value : float32) =
     match List.tryFind (fun (n, _) -> n = name) fields with
@@ -149,8 +135,13 @@ let init () = task {
             d.code <- code
             device.createShaderModule d
 
-        let traceModule = mkModule "raytrace" RaytraceShader.code
-        let presentModule = mkModule "raytrace-present" RaytracePresentShader.code
+        // Assemble the Fable DSL modules and keep their reflection metadata.
+        let assemble (build : unit -> Wgsl.CModule) =
+            Wgsl.Backend.Assemble.assemble Wgsl.Backend.Config.defaultConfig (build ())
+        let traceShader = assemble RaytraceShaders.buildRaytrace
+        let presentShader = assemble RaytraceShaders.buildPresent
+        let traceModule = mkModule "raytrace" traceShader.code
+        let presentModule = mkModule "raytrace-present" presentShader.code
 
         // -- pixel storage buffer + uniforms ---------------------------------
         let pixelCount = maxWidth * maxHeight
@@ -160,14 +151,17 @@ let init () = task {
                 (GPUBufferUsage.Storage ||| GPUBufferUsage.CopyDst ||| GPUBufferUsage.CopySrc)
 
         let uniformUsage = GPUBufferUsage.Uniform ||| GPUBufferUsage.CopyDst
-        let traceParamsBuf = makeBuffer device "raytrace-params" 64. uniformUsage
-        let presentParamsBuf = makeBuffer device "raytrace-present-params" 16. uniformUsage
+        let makeUniformBuffer label shader =
+            let size = uniformSize "Uniforms" shader
+            let data = Microsoft.FSharp.Collections.Array.zeroCreate<float32> (size / 4)
+            let buffer = makeBuffer device label (float size) uniformUsage
+            data, buffer
 
-        let traceData = Microsoft.FSharp.Collections.Array.zeroCreate<float32> 16
-        let presentData = Microsoft.FSharp.Collections.Array.zeroCreate<float32> 4
+        let traceData, traceParamsBuf = makeUniformBuffer "raytrace-params" traceShader
+        let presentData, presentParamsBuf = makeUniformBuffer "raytrace-present-params" presentShader
 
-        let traceFields = fieldsOf "Params" RaytraceShader.uniforms
-        let presentFields = fieldsOf "Params" RaytracePresentShader.uniforms
+        let traceFields = fieldsOf "Uniforms" traceShader
+        let presentFields = fieldsOf "Uniforms" presentShader
 
         // -- compute pipeline ------------------------------------------------
         let cd = createEmpty<GPUComputePipelineDescriptor>
@@ -175,7 +169,7 @@ let init () = task {
         cd.layout <- U2.Case2 GPUAutoLayoutMode.Auto
         let cs = createEmpty<GPUProgrammableStage>
         cs.``module`` <- traceModule
-        cs.entryPoint <- Some RaytraceShader.entry
+        cs.entryPoint <- Some (computeEntry traceShader)
         cd.compute <- cs
         let tracePipeline = device.createComputePipeline cd
 
@@ -186,13 +180,13 @@ let init () = task {
 
         let vs = createEmpty<GPUVertexState>
         vs.``module`` <- presentModule
-        vs.entryPoint <- Some RaytracePresentShader.vertexEntry
+        vs.entryPoint <- Some (vertexEntry presentShader)
         vs.buffers <- Some (ResizeArray [])
         pd.vertex <- vs
 
         let fs = createEmpty<GPUFragmentState>
         fs.``module`` <- presentModule
-        fs.entryPoint <- Some RaytracePresentShader.fragmentEntry
+        fs.entryPoint <- Some (fragmentEntry presentShader)
         let target = createEmpty<GPUColorTargetState>
         target.format <- format
         fs.targets <- ResizeArray [ target ]
@@ -212,15 +206,15 @@ let init () = task {
             device.createBindGroup d
 
         let traceBG =
-            mkBindGroup (tracePipeline.getBindGroupLayout 0.) "raytrace-bg" [
-                uniformBinding "Params" RaytraceShader.uniforms, traceParamsBuf
-                storageBinding "pixels" RaytraceShader.storageBuffers, pixelsBuf
+            mkBindGroup (tracePipeline.getBindGroupLayout (uniformGroup "Uniforms" traceShader)) "raytrace-bg" [
+                uniformBinding "Uniforms" traceShader, traceParamsBuf
+                storageBinding "pixels" traceShader, pixelsBuf
             ]
 
         let presentBG =
-            mkBindGroup (presentPipeline.getBindGroupLayout 0.) "raytrace-present-bg" [
-                uniformBinding "Params" RaytracePresentShader.uniforms, presentParamsBuf
-                storageBinding "pixels" RaytracePresentShader.storageBuffers, pixelsBuf
+            mkBindGroup (presentPipeline.getBindGroupLayout (uniformGroup "Uniforms" presentShader)) "raytrace-present-bg" [
+                uniformBinding "Uniforms" presentShader, presentParamsBuf
+                storageBinding "pixels" presentShader, pixelsBuf
             ]
 
         // -- interactive camera ----------------------------------------------
@@ -340,7 +334,9 @@ let init () = task {
         let mutable lastTime = 0.0
         let mutable frames = 0
 
-        let rec frame (t : float) =
+        let mutable frame : float -> unit = fun _ -> ()
+        let mutable schedule : unit -> unit = fun () -> ()
+        frame <- fun (t : float) ->
             let now = t * 0.001
             let dt = if lastTime = 0.0 then 0.0 else min 0.1 (now - lastTime)
             lastTime <- now
@@ -411,7 +407,7 @@ let init () = task {
             window?__frames <- float frames
             schedule ()
 
-        and schedule () =
+        schedule <- fun () ->
             if documentHidden () then
                 scheduleTimeout (fun () -> frame (nowMs ())) |> ignore
             else

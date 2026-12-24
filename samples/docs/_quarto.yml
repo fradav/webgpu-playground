@@ -1,13 +1,24 @@
 project:
   type: website
-  # The whole site is assembled in _site/: the docs at the root, the demos
-  # under samples/. This is also what `quarto preview samples/docs` serves.
-  output-dir: ../../_site
+  # Render inside the project: Quarto warns when output-dir escapes it.
+  # `./build.sh -t Docs` copies this directory into the assembled site at
+  # _site/ (docs at the root, demos under samples/); preview serves it
+  # through ReplServer, which prefers _render for docs and falls back to
+  # _site for the samples.
+  output-dir: _render
+  # Quarto delegates HTTP serving to ReplServer so the docs, tutorial and REPL
+  # API share the port requested on the command line.
+  preview:
+    serve:
+      # Quarto runs this from the output dir (samples/docs/_render).
+      cmd: "dotnet run --project ../../../tools/ReplServer/ReplServer.fsproj -c Release -- --port {port}"
+      ready: '\[repl\] serving'
 
 website:
   title: "The demos, explained"
   page-footer:
-    left: "Fable + WebGPU + FShade — demo documentation"
+    left: "Fable + WebGPU + Fable.Wgsl — demo documentation"
+    right: "© François-David Collin · [CC BY 4.0](LICENSE-CC-BY-4.0)"
   navbar:
     left:
       - text: "Overview"
@@ -26,8 +37,11 @@ website:
             href: 05-raytrace.qmd
           - text: "6 · Starry night"
             href: 06-starry.qmd
-          - text: "7 · Poststack"
-            href: 07-poststack.qmd
+          - text: "7 · Live repl"
+            href: 07-repl.qmd
+          - text: "8 · WebGPU tutorial"
+            href: 08-webgpu-tutorial.qmd
+
     right:
       - text: "Demos"
         menu:
@@ -43,8 +57,8 @@ website:
             href: samples/raytrace.html
           - text: "Starry night"
             href: samples/starry.html
-          - text: "Poststack"
-            href: samples/poststack.html
+          - text: "Live repl"
+            href: samples/repl.html
 
 format:
   html:
@@ -59,4 +73,4 @@ format:
     highlight-style: github
 
 execute:
-  enabled: false
+  enabled: true

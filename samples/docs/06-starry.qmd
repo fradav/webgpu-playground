@@ -2,29 +2,33 @@
 title: "6. Starry night — a fractal sky after Nottale"
 ---
 
-Page: [`samples/starry.html`](samples/starry.html) · Source: [`samples/StarryDemo.fs`](samples/StarryDemo.fs) · Shaders: [`tools/ShaderGen/Starry.fs`](tools/ShaderGen/Starry.fs)
+Page: [`samples/starry.html`](samples/starry.html) · Source: [`samples/StarryDemo.fs`](samples/StarryDemo.fs) · Shaders: [`samples/shaders/StarryBuild.fs`](samples/shaders/StarryBuild.fs), [`samples/shaders/StarryBackground.fs`](samples/shaders/StarryBackground.fs), [`samples/shaders/StarryStars.fs`](samples/shaders/StarryStars.fs), [`samples/shaders/StarryPresent.fs`](samples/shaders/StarryPresent.fs)
 
 ![a fixed sky of fractal stars](img/starry.png)
 
-This demo turns an inspiration from Laurent Nottale scale-relativity theory into a real-time sky display. The stars are not scattered uniformly: they follow a **fractal number density** between two transition scales, modulated by a log-periodic harmonic, and they live inside a **Big Bang horizon**. The stars are fixed on the celestial sphere, which turns slowly about a pole like the night sky; a K41 turbulence slider can bend it into the arcs of a Van Gogh painting.
+This demo renders a real-time sky from Laurent Nottale's scale-relativity theory. The stars are not scattered uniformly. They follow a **fractal number density** between two transition scales. A log-periodic harmonic modulates the distribution, and a **Big Bang horizon** bounds it. The celestial sphere turns slowly about a pole like the night sky. The stars stay fixed on it. A K41 turbulence slider can bend the stars into the arcs of a Van Gogh painting.
 
-The physics is deliberately visible in the GUI: the fractal dimension `D`, the lower scale `r₀`, the upper scale `r₁`, the horizon, and the harmonic amplitude all resample the distribution. The HUD shows the resulting **Olbers integral** and tells you which regime the sky is in.
+The GUI exposes the fractal dimension `D`, the lower scale `r₀`, the upper scale `r₁`, the horizon and the harmonic amplitude. Each change resamples the distribution. The HUD shows the resulting **Olbers integral** and the sky's regime.
 
-Everything is generated from F# by FShade (`tools/ShaderGen/Starry.fs`): the star generator is a compute shader, and the sky and star passes are ordinary vertex/fragment pipelines.
+The demo builds ordinary F# with `Wgsl.Dsl` (`samples/shaders/StarryBuild.fs`, `samples/shaders/StarryBackground.fs`, `samples/shaders/StarryStars.fs` and `samples/shaders/StarryPresent.fs`). `Wgsl.Backend.Assemble.assemble` assembles WGSL in the browser. The star generator is a compute shader, the sky and star passes are vertex/fragment pipelines, and a fullscreen present pass tone-maps the result.
+
+`StarryDemo.fs` retains each returned `WGSLShader`; `samples/ShaderMetadata.fs` reads entry points, uniform layouts and storage bindings from `iface`. The old `tools/ShaderGen` and `samples/generated` modules are optional legacy artifacts.
+
+The sky and stars are accumulated as linear radiance in an `rgba16float` texture, so additive highlights can exceed 1.0 instead of being clamped by the canvas. `StarryPresent.fs` samples that texture, applies the GUI exposure, tone-maps with `1 - exp(-x)` and gamma, and writes the canvas. The HDR target and its bind group are recreated when the canvas is resized.
 
 ---
 
 ## 1. The model: a fractal distribution with two transition scales
 
-The starting point is the scale-relativistic observation that a natural fractal is **not scale-invariant at every scale**. It has a lower transition scale and an upper one; between them the distribution is fractal, outside them it is not. In turbulence the same pair is the Kolmogorov scale and the integral scale, and their ratio plays the role of the Reynolds number. Isotropy measured at the scale of 1 Gpc therefore does not refute fractality at smaller scales: it only says that the upper transition has been crossed.
+The scale-relativistic model starts with a natural fractal that is **not scale-invariant at every scale**. It has a lower transition scale and an upper one. The distribution is fractal between them and not outside them. In turbulence, the same pair corresponds to the Kolmogorov scale and the integral scale. Their ratio plays the role of the Reynolds number. Isotropy measured at the scale of 1 Gpc does not refute fractality at smaller scales. It shows only that the upper transition has been crossed.
 
-The demo encodes that with a number density
+The demo encodes the model with a number density
 
 ```text
 n(r) ∝ r^(D - 3)        for r₀ ≤ r ≤ r₁
 ```
 
-so the number of stars in a shell is `n(r) · 4πr² dr ∝ r^(D-1) dr`, and the cumulative distribution is `r^D`. In the compute shader this is inverted directly:
+The number of stars in a shell is therefore `n(r) · 4πr² dr ∝ r^(D-1) dr`. The cumulative distribution is `r^D`. The compute shader inverts this distribution directly:
 
 ```fsharp
 let loD = Fun.Pow(lo, uniform.dimension)
@@ -32,52 +36,52 @@ let hiD = Fun.Pow(hi, uniform.dimension)
 let rk = Fun.Pow(loD + u * (hiD - loD), 1.0f / uniform.dimension)
 ```
 
-On top of the power law sits a **log-periodic modulation**
+The demo adds a **log-periodic modulation** to the power law:
 
 ```text
 m(r) = 1 + a · cos(2π ln(r / r₀) / ln λ)
 ```
 
-with `λ = 4` in the demo. It is applied by rejection: a candidate `rk` is accepted with probability `m(rk) / (1 + a)`. That keeps the inverse-CDF sampling exact while imprinting the preferred scales of a non-scale-invariant fractal.
+The demo uses `λ = 4` and applies the modulation by rejection. It accepts a candidate `rk` with probability `m(rk) / (1 + a)`. This rejection step keeps the inverse-CDF sampling exact and imprints the preferred scales of a non-scale-invariant fractal.
 
-The upper transition is `r₁ = min(rMax, horizon)`. Above `r₁` the demo can switch to a **homogeneous tail** (`n(r) = n(rMax)` out to the horizon). That tail is unresolved: its light is folded into the background glow instead of being drawn as individual stars.
+The upper transition is `r₁ = min(rMax, horizon)`. Above `r₁`, the demo can switch to a **homogeneous tail** with `n(r) = n(rMax)` out to the horizon. The tail is unresolved. Instead of drawing individual stars, the demo folds its light into the background glow.
 
 ---
 
 ## 2. Why the sky is dark: the Olbers integral
 
-If the universe were infinite, homogeneous and eternal, every line of sight would eventually hit a star, and the night sky would be as bright as the surface of a star. The demo makes the resolution quantitative. The sky brightness is the integral of the number density along the line of sight:
+If the universe were infinite, homogeneous and eternal, every line of sight would eventually hit a star. The night sky would be as bright as the surface of a star. The demo quantifies the resolution by integrating the number density along the line of sight:
 
 ```text
 Flux = ∫ n(r) dr
 ```
 
-- `D < 2`: the integral converges; the sky is dark even without a horizon.
-- `D = 2`: the integral is logarithmic; the sky grows slowly with the upper cutoff.
-- `D > 2`: the integral diverges; only a finite horizon saves the night sky.
+- `D < 2`: the integral converges, so the sky is dark even without a horizon.
+- `D = 2`: the integral is logarithmic, and the sky grows slowly with the upper cutoff.
+- `D > 2`: the integral diverges, and only a finite horizon saves the night sky.
 
-The **Big Bang horizon** does exactly that: it caps the integral at `r₁`, whatever the fractal dimension. That is the point of the final remark in the correspondence — the horizon resolves Olbers' paradox independently of the fractal distribution, so the observed darkness cannot be used to rule out fractality.
+The **Big Bang horizon** caps the integral at `r₁`, whatever the fractal dimension. The correspondence's final remark makes the same point: the horizon resolves Olbers' paradox independently of the fractal distribution. The observed darkness therefore cannot rule out fractality.
 
-The host evaluates the integral on the CPU with a 256-step midpoint rule and normalises it to the default model:
+The host evaluates the integral on the CPU with a 256-step midpoint rule, then normalises it to the default model:
 
 ```fsharp
 let fluxF = integrate (fun r -> n r * m r) rMin hi
 let nF    = integrate (fun r -> n r * m r * r * r) rMin hi
 ```
 
-`nF` is the resolved part of the luminosity integral; it normalises the sampled stars. `fluxF` is normalised to the default model and shown in the HUD as `sky`, with the meter bar turning from blue (converging) through yellow (critical) to white (diverging).
+`nF` is the resolved part of the luminosity integral. It normalises the sampled stars. The host normalises the resulting flux to the default model and shows it in the HUD as `sky`. The meter bar turns from blue (converging) through yellow (critical) to white (diverging).
 
 ---
 
 ## 3. The K41 swirl
 
-The Van Gogh look is not a texture: it is a **Kolmogorov 1941** velocity field. The swirl is off by default, so the page loads as a sky of fixed stars; raise **turbulence (K41)** to switch it on. In K41 the velocity fluctuation at scale `ℓ` scales as `δv ∝ ℓ^(1/3)`, so in Fourier space the amplitude of mode `k` is `∝ k^(-1/3)`. The demo sums three ABC-flow octaves with frequencies `2, 4, 8` and amplitudes
+The demo uses a **Kolmogorov 1941** velocity field rather than a texture for the Van Gogh look. The swirl is off by default, so the page loads as a sky of fixed stars. Raise **turbulence (K41)** to switch it on. In K41, the velocity fluctuation at scale `ℓ` scales as `δv ∝ ℓ^(1/3)`. In Fourier space, the amplitude of mode `k` is therefore `∝ k^(-1/3)`. The demo sums three ABC-flow octaves with frequencies `2, 4, 8` and amplitudes
 
 ```text
 1, 2^(-1/3), 2^(-2/3)
 ```
 
-With the slider raised, the same sky reads as brushwork:
+Raising the slider makes the same sky read as brushwork:
 
 ![the same sky with turbulence raised](img/starry-swirl.png)
 
@@ -89,13 +93,13 @@ let off =
 Vec.normalize (d0 + off * amp)
 ```
 
-Each octave is an ABC flow with the radial component removed, so the displacement slides along the sphere instead of changing the star's distance. The same `swirl` function is used by the background and by the star vertex shader, which keeps the arcs coherent across both passes.
+Each octave is an ABC flow with the radial component removed. The displacement therefore slides along the sphere instead of changing the star's distance. Sharing the `swirl` function between the background and the star vertex shader keeps the arcs coherent across both passes.
 
-The swirl clock is a **time-lapse**: the demo reads one second as roughly a million years, and the temporal frequencies are chosen so that a full swirl period takes a few tens of Myr. Without that convention the motion would look unnaturally fast for stars; with it, the HUD label `time-lapse 1 s ≈ 10⁶ yr` makes the speed part of the model rather than a bug. At real cosmological rates the sky would not change during a session at all.
+The swirl clock is a **time-lapse**. The demo reads one second as roughly a million years, and chooses temporal frequencies so a full swirl period takes a few tens of Myr. Without that convention, the motion would look unnaturally fast for stars. The HUD label `time-lapse 1 s ≈ 10⁶ yr` makes the speed part of the model rather than a bug. At real cosmological rates, the sky would not change during a session at all.
 
 ### Sidereal rotation
 
-The sky also turns about a fixed celestial pole — the Earth's rotation, not a camera trick. The host accumulates `simTime · spin` (degrees per second), wraps it to `[0, 2π)` so the float32 uniform never loses precision, and the shaders apply a Rodrigues rotation to the final direction:
+The sky also turns about a fixed celestial pole. This is the Earth's rotation, not a camera trick. The host accumulates `simTime · spin` in degrees per second and wraps it to `[0, 2π)` so the float32 uniform never loses precision. The shaders then apply a Rodrigues rotation to the final direction:
 
 ```fsharp
 let spinSky (a : float32) (v : V3f) =
@@ -105,13 +109,13 @@ let spinSky (a : float32) (v : V3f) =
     v * c + Vec.cross k v * s + k * (Vec.dot k v) * (1.0f - c)
 ```
 
-The same rotation is applied to the star directions and to the background, so the dust band and the stars stay locked together. The slider runs 0–2 °/s; the default 0.25 °/s is about 60× the sidereal rate (15°/h), i.e. a full turn in roughly 24 minutes. Set it to 0 for a still sky.
+The same rotation applies to the star directions and the background, so the dust band and the stars stay locked together. The slider runs from 0 to 2 °/s. The default 0.25 °/s is about 60× the sidereal rate of 15°/h. It produces a full turn in roughly 24 minutes. Set it to 0 for a still sky.
 
 ---
 
 ## 4. Sampling stars on the GPU
 
-`Starry.generate` is a 64-wide compute shader. Each invocation writes one 32-byte record:
+`StarryBuild.buildStarryBuild` defines a 64-wide compute shader. Each invocation writes one 32-byte record:
 
 ```fsharp
 type Star =
@@ -130,31 +134,31 @@ let s = sqrt (max 0.0f (1.0f - z * z))
 let dir = V3f(s * cos phi, z, s * sin phi)
 ```
 
-The colour follows a crude stellar sequence: orange K/M stars, white G stars, and blue O/B stars. The luminosity is heavy-tailed,
+The colour follows a stellar sequence: orange K/M stars, white G stars and blue O/B stars. The luminosity is heavy-tailed,
 
 ```fsharp
 let lum = (0.25f + 4.0f * Fun.Pow(hash i 103, 6.0f)) / 0.8214286f
 ```
 
-normalised to mean 1. The host then sets
+The shader normalises the luminosity to mean 1. The host then sets
 
 ```fsharp
 starWeight <- model.NF / float starCount
 ```
 
-so that the additive sum of the sampled stars reproduces the model's resolved luminosity, and each star contributes
+The host chooses `starWeight` so the additive sum of the sampled stars reproduces the model's resolved luminosity. Each star contributes
 
 ```text
 flux = starWeight · lum / r²
 ```
 
-which is the usual inverse-square law.
+The shader applies the usual inverse-square law.
 
 ---
 
 ## 5. Stars as additive PSFs
 
-The star pass is an instanced triangle strip: one quad per star, with the instance index used to fetch the record from the storage buffer. The vertex shader projects the star and expands the quad by a **point-spread function** measured in pixels. Every star stays a **sub-pixel point**: on the sky a star is unresolved, so brightness changes intensity, not size. What differs from star to star is the **halo**:
+The star pass uses an instanced triangle strip with one quad per star. The instance index fetches the record from the storage buffer. The vertex shader projects the star and expands the quad by a **point-spread function** measured in pixels. Every star stays a **sub-pixel point**. On the sky, a star is unresolved, so brightness changes its intensity rather than its size. The **halo** differs from star to star:
 
 ```fsharp
 let sizeClass = hash v.id 104
@@ -167,13 +171,13 @@ let outerSigma = min 8.0f (haloSigma * 2.5f)
 let outerAmp = haloGain * (0.015f + 0.03f * mag) / (1.0f + 0.6f * sizeClass)
 ```
 
-`sizeClass` is a hash-based physical-radius class. A wide star (high `sizeClass`) gets a wider and fainter halo; a compact one gets a tighter, more concentrated halo. Brightness `mag` (itself from the inverse-square flux) adds halo energy and width. The result is a sky of identical pinpoints with visibly different wings, not a sky of disks.
+`sizeClass` is a hash-based physical-radius class. A wide star (high `sizeClass`) gets a wider, fainter halo. A compact star gets a tighter, more concentrated halo. Brightness `mag`, itself derived from the inverse-square flux, adds halo energy and width. The result is a sky of identical pinpoints with visibly different wings rather than a sky of disks.
 
-The halo has **two scales**: a compact inner glow (`haloSigma`, 0.4–3 px) and a faint wide wing (`outerSigma` = 2.5× the inner one, up to 7.5 px). A single Gaussian either looks like a hard ring or vanishes; the pair reads as a real diffraction halo. The panel's **halo strength** slider (0–3, default 1) scales both amplitudes through the `haloGain` uniform, so the look can be tuned live without touching the point cores.
+The halo has **two scales**: a compact inner glow (`haloSigma`, 0.4–3 px) and a faint wide wing (`outerSigma` = 2.5× the inner one, up to 7.5 px). A single Gaussian either looks like a hard ring or vanishes. The pair reads as a real diffraction halo. The panel's **halo strength** slider (0–3, default 1) scales both amplitudes through the `haloGain` uniform. This lets you tune the look live without touching the point cores.
 
-The inverse-square flux spans several orders of magnitude, so the shader compresses it **before** the PSF: `intensity = 2.5·flux/(2.5+flux)`. The core still clips to white, but a very near star can no longer saturate its whole halo into a disk. Without that compression the brightest stars read as blocky white circles no matter how small the core is.
+The inverse-square flux spans several orders of magnitude, so the shader compresses it **before** the PSF: `intensity = 2.5·flux/(2.5+flux)`. The core still clips to white. A near star can no longer saturate its whole halo into a disk. Without that compression, the brightest stars read as blocky white circles no matter how small the core is.
 
-The fragment combines the Gaussian core with the two-scale halo and, on the brightest stars only, thin spikes along the pixel axes:
+The fragment combines the Gaussian core and the two-scale halo. On the brightest stars only, it adds thin spikes along the pixel axes:
 
 ```fsharp
 let core = exp (-0.5f * rPx2 / (v.sigmaPx * v.sigmaPx))
@@ -183,48 +187,49 @@ let halo =
 let a = core + halo + v.spikeAmp * cross
 ```
 
-Four details matter for the look:
+Four details shape the look:
 
-- The core is **sub-pixel** for every star (σ ≈ 0.30–0.39 device pixels). No star grows into a resolved disk. The quad half-width is `max 4 (3.5σ, 3σ_halo, 3σ_outer, 3L_spike)`, so even the widest wing is never clipped into a visible square edge.
-- The inner halo carries 0.03–0.4 of the core amplitude, the outer wing 0.01–0.1; their widths span 0.4–7.5 pixels. Two stars of equal brightness still get different wings from their radius class.
-- Spikes appear only above `mag ≈ 1`, with a length of 1.0–2.8 pixels and a width that grows with brightness; they are the cross of a real PSF, not a lens flare.
-- The radiance is tone-mapped **before** the additive blend: `1 - exp(-rad)`. Otherwise the brightest nearby stars saturate every pixel of their quad and turn into white squares.
+- The core is **sub-pixel** for every star (σ ≈ 0.30–0.39 device pixels). No star grows into a resolved disk. The quad half-width is `max 4 (3.5σ, 3σ_halo, 3σ_outer, 3L_spike)`; this keeps the widest wing from clipping into a visible square edge.
+- The inner halo carries 0.03–0.4 of the core amplitude, and the outer wing carries 0.01–0.1. Their widths span 0.4–7.5 pixels. Two stars of equal brightness still get different wings from their radius class.
+- Spikes appear only above `mag ≈ 1`. Their length is 1.0–2.8 pixels, and their width grows with brightness. They form the cross of a real PSF, not a lens flare.
+- The fragment writes linear radiance (`rad`) without tone mapping. Additive blending therefore accumulates the background and all star contributions in HDR; the present pass applies `1 - exp(-x)` and gamma once to the final image.
 
-The pass uses additive blending (`One + One`), which is the correct operator for summing the flux of independent stars.
+The pass uses additive blending (`One + One`) to sum the flux of independent stars.
 
 ---
 
 ## 6. The host side
 
-The demo keeps three uniform buffers and one storage buffer:
+The demo uses four uniform buffers and one storage buffer:
 
 | Pass | Uniform | Storage |
 |------|---------|---------|
-| `starry-generate` | `Params` @ 0 (`count`, `dimension`, `harmonic`, `logLambda`, `rMax`, `rMin`) | `stars` @ 1 (`read_write`) |
-| `starry-background` | `Params` @ 0 (`aspect`, `flux`, `invView`, `strength`, `tanHalfFov`, `time`) | — |
-| `starry-stars` | `Params` @ 0 (`pixelNdc`, `proj`, `strength`, `time`, `view`, `weight`) | `stars` @ 1 (`read`) |
+| `starry-generate` | `Uniforms` @ 0 (`count`, `dimension`, `harmonic`, `logLambda`, `rMax`, `rMin`) | `stars` @ 1 (`read_write`) |
+| `starry-background` | `Uniforms` @ 0 (`aspect`, `flux`, `invView`, `spinAngle`, `strength`, `tanHalfFov`, `time`) | — |
+| `starry-stars` | `Uniforms` @ 0 (`haloGain`, `pixelNdc`, `proj`, `spinAngle`, `strength`, `time`, `view`, `weight`) | `stars` @ 1 (`read`) |
+| `starry-present` | `Uniforms` @ 0 (`exposure`) | — |
 
-The generator is dispatched once whenever a distribution parameter changes; the render pass runs every frame.
+The present pass also binds the HDR texture at @ 1 and its sampler at @ 2. The host dispatches the generator whenever a distribution parameter changes. The HDR render pass and the present pass run every frame.
 
-**Matrix convention.** The F# helpers build column-major matrices, exactly like the other demos. The generated WGSL, however, writes `vec4 * mat` (row-vector multiplication), so the host uploads the transpose:
+**Matrix convention.** The F# helpers build column-major matrices, as in the other demos. The browser assembler emits `vec4 * mat` row-vector multiplication, so the host uploads the transpose:
 
 ```fsharp
-put starData (fieldOffset starFields "view" / 4) (transpose4 view)
-put starData (fieldOffset starFields "proj" / 4) (transpose4 proj)
+put starData (fieldOffset "Uniforms" starShader "view" / 4) (transpose4 view)
+put starData (fieldOffset "Uniforms" starShader "proj" / 4) (transpose4 proj)
 ```
 
-For the background the situation is the mirror image: the shader computes `vdir * invView`, and since the camera sits at the origin the view matrix is a rotation, so uploading `view` unchanged gives exactly the inverse rotation. Mixing the two conventions is the classic way to get a sky that rotates the wrong way or a star field that collapses into an arc.
+For the background, the situation is the mirror image. The shader computes `vdir * invView`. Since the camera sits at the origin, the view matrix is a rotation, and uploading `view` unchanged gives exactly the inverse rotation. Mixing the two conventions produces a sky that rotates the wrong way or a star field that collapses into an arc.
 
 ---
 
 ## 7. What to try
 
-- **Fractal dimension `D`** (0.6–3.0): below 2 the Olbers integral converges and the HUD turns blue; at 2 it is logarithmic; above 2 it diverges and only the horizon keeps the sky dark.
-- **Lower scale `r₀`** and **upper scale `r₁`**: the ratio is the “Reynolds number” of the fractal. Widening it adds decades of structure.
-- **Big Bang horizon**: lower it until the homogeneous tail disappears. The sky flux meter drops even for `D > 2`.
-- **Harmonic modulation**: raises or lowers the log-periodic density ripples.
-- **Sky rotation (°/s)**: the sidereal turn about the pole. 0 freezes the sky; 0.25 (the default) is about 60× the real sidereal rate, one turn in ~24 min; 2 is a fast time-lapse.
-- **Turbulence (K41)**: starts at 0, a sky of fixed stars. Raise it to 1.2 for strong Van Gogh arcs. The motion is a time-lapse at roughly `1 s ≈ 10⁶ yr` (shown in the HUD), so a swirl takes tens of millions of years of simulated time.
-- **Auto orbit**: the camera yaw drift, independent of the turbulence clock. Set it to 0 to watch the swirl alone.
-- **Exposure**: the star radiance is tone-mapped per fragment, so this is a display gain, not a change to the distribution.
-- **Drag / wheel / arrows**: look around and change the field of view. `space` pauses the turbulence, `R` resets the camera.
+- **Fractal dimension `D`** (0.6–3.0): below 2, the Olbers integral converges and the HUD turns blue. At 2, the integral is logarithmic. Above 2, it diverges and only the horizon keeps the sky dark.
+- **Lower scale `r₀`** and **upper scale `r₁`**: their ratio is the “Reynolds number” of the fractal. Widening the ratio adds decades of structure.
+- **Big Bang horizon**: lower the horizon until the homogeneous tail disappears. The sky flux meter drops for `D > 2` as well.
+- **Harmonic modulation**: changes the amplitude of the log-periodic density ripples.
+- **Sky rotation (°/s)**: controls the sidereal turn about the pole. Set it to 0 to freeze the sky. The default 0.25 is about 60× the real sidereal rate and produces one turn in ~24 min. Set it to 2 for a time-lapse.
+- **Turbulence (K41)**: starts at 0, with a sky of fixed stars. Raise it to 1.2 for Van Gogh arcs. The motion is a time-lapse at roughly `1 s ≈ 10⁶ yr`, as shown in the HUD. A swirl therefore takes tens of millions of years of simulated time.
+- **Auto orbit**: controls the camera yaw drift, independently of the turbulence clock. Set it to 0 to watch the swirl alone.
+- **Exposure**: applies display gain in the final present pass, after HDR accumulation and before tone mapping. It does not change the distribution.
+- **Drag / wheel / arrows**: look around and change the field of view. `space` pauses the turbulence, and `R` resets the camera.

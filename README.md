@@ -39,3 +39,10 @@ Everything goes through the FAKE build project:
   used, so CI works without FShade.
 - The Quarto site is rooted at `_site/`: chapters at the top level, samples
   under `_site/samples/` (mirroring the wombat twin's URL layout).
+
+  ## License
+
+  Source code is available under the Apache License 2.0 (`LICENSE`). Original
+  documentation, images, and other non-code site content are available under
+  CC BY 4.0 (`LICENSE-CC-BY-4.0`). Third-party dependencies retain their own
+  licenses.
